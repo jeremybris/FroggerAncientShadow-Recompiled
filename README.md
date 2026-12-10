@@ -1,10 +1,16 @@
 # Frogger: Ancient Shadow - Recompiled
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 An unofficial PC port of **Frogger: Ancient Shadow** (original Xbox, USA) by static recompilation, built with
 [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp). The game's code is translated to C++ ahead of time
 and runs natively on 64-bit Windows.
 
 **No game files are included.** You need your own copy of the game; the build recompiles it on your machine.
+
+**How to play:** you need the USA Xbox release, as a disc image (`.iso`) or as its extracted files. Put it in the
+`assets` folder beside `Frogger.exe`, or start the game with `--game <path to the .iso or folder>`. In
+[RecompLauncher](https://recomplauncher.com), pick your copy on the setup screen and press Play.
 
 What this port adds:
 

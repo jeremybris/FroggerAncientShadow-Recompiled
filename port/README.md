@@ -34,6 +34,26 @@ Keyboard (added by this port, `src/common/keyboard.cpp`), merged with a controll
 | Q / E | Left / right trigger |
 | 1 / 2 | White / black |
 
+## RecompLauncher and command-line options
+
+The project follows [RecompLauncher's guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md).
+`recomplauncher.json` (at the top of the repository, and at the top of every release zip) tells the launcher what
+to ask the player for, how to set the game up and start it, where the settings, saves and logs are, and which
+settings to show on the game's page. Everything below only applies when these are passed; without them the game
+starts and behaves as before.
+
+| | |
+| --- | --- |
+| `--game <path>` or `--game=<path>` | The player's copy, in place of the `assets` folder: a disc image (`.iso`, a whole disc dump or the game partition) or the folder with `default.xbe`. |
+| `--prepare` | Builds the game's code from that copy without a window, printing `progress <0..1> <text>` lines, and exits: 0 when built (`progress 1 Already built` when nothing was to do), 1 with the reason as the last line otherwise. A wrong copy prints `wrong-input game <reason>`. A run that was stopped carries on from the finished files next time. |
+| `RECOMPLAUNCHER_DATA` (environment) | One folder for everything the game writes, in place of the folder beside the exe: `settings.toml`, `hdd\` (saves), `logs\`, `CrashDumps\`, `textures\`, the built code in `build\` and its work files in `cache\work\`. |
+
+The game has no updater of its own, so there is nothing to turn off under the launcher.
+
+`release.bat v1.0.0` (in `port\`) packs `FroggerAncientShadow-Recompiled-v1.0.0-Windows-x64.zip` from the build:
+the executable, `recomplauncher.json`, the bundled compiler and an empty `assets` folder. It holds no game files
+and no game code; the first start, or the launcher's setup step, builds the code from the player's own copy.
+
 ## Recomp settings menu
 
 Open the game's own **Options** screen from the title menu and press **X** (the **C** key): the hint
