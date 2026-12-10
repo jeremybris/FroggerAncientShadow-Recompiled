@@ -10,3 +10,4 @@ third_party/
 shots/
 *.log
 __pycache__/
+*.zip
