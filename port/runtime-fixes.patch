@@ -1,6 +1,6 @@
 diff -ru --strip-trailing-cr a/runtime/app/app.h b/runtime/app/app.h
 --- a/runtime/app/app.h	2026-12-09 17:04:57.686170500 -0500
-+++ b/runtime/app/app.h	2026-12-09 21:02:55.533684900 -0500
++++ b/runtime/app/app.h	2026-12-09 22:07:11.366632800 -0500
 @@ -28,8 +28,14 @@
      DisplayMode display_mode = DisplayMode::Borderless;
      uint32_t width = 0, height = 0;  // 0 is the desktop mode
@@ -24,9 +24,334 @@ diff -ru --strip-trailing-cr a/runtime/app/app.h b/runtime/app/app.h
  void Load();
  void Save();
  void LogSettings();  // every setting, as the settings file has them
+@@ -55,6 +62,17 @@
+ bool Widescreen();
+ 
+ std::filesystem::path ExeDir();
++// where the game writes its settings, saves, logs, crash dumps, textures and built code: the folder a launcher
++// names in RECOMPLAUNCHER_DATA, else beside the exe
++std::filesystem::path DataDir();
++bool DataMoved();  // DataDir is not ExeDir
++// --game <path> or --game=<path>: the player's copy, a disc image (.iso) or the folder with the xbe, in place of
++// the assets folder; empty without it
++std::filesystem::path GameArgument();
++// --prepare: build the game's code without a window, printing "progress <0..1> <text>" lines, then exit
++bool PrepareOnly();
++int PrepareHeadless();  // the process's exit code (game_code.cpp)
++void Print(const std::wstring& line);  // a line to standard output, in UTF-8
+ // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
+ // image (.iso), which it mounts as D:; false after telling the player what is missing
+ struct GameFiles {
+diff -ru --strip-trailing-cr a/runtime/app/game_code.cpp b/runtime/app/game_code.cpp
+--- a/runtime/app/game_code.cpp	2026-12-09 22:07:11.220095900 -0500
++++ b/runtime/app/game_code.cpp	2026-12-09 22:07:11.400194200 -0500
+@@ -124,12 +124,16 @@
+     return images;
+ }
+ 
+-fs::path WorkDir(const Image& image) { return CompilerDir() / "work" / image.exe; }
+-fs::path CodeDll(const Image& image) { return ExeDir() / (image.exe + L".dll"); }
++// under a launcher's data folder the built code and what it is built from go there, not beside the release's files
++fs::path BuildDir() { return DataMoved() ? DataDir() / "build" : ExeDir(); }
++fs::path WorkDir(const Image& image) {
++    return (DataMoved() ? DataDir() / "cache" / "work" : CompilerDir() / "work") / image.exe;
++}
++fs::path CodeDll(const Image& image) { return BuildDir() / (image.exe + L".dll"); }
+ // beside the DLL, so deleting the compiler folder keeps it
+-fs::path StampFile(const Image& image) { return ExeDir() / (image.exe + L"_built.txt"); }
++fs::path StampFile(const Image& image) { return BuildDir() / (image.exe + L"_built.txt"); }
+ std::wstring Quote(const fs::path& path) { return L"\"" + path.wstring() + L"\""; }
+-fs::path CompileLog() { return ExeDir() / "logs" / "compile.log"; }
++fs::path CompileLog() { return DataDir() / "logs" / "compile.log"; }
+ 
+ // keeps the failed step for the message the player sees; false, to return
+ bool RecordFailure(const std::wstring& what) {
+@@ -164,6 +168,8 @@
+     if (ec) return false;
+     std::ifstream f(StampFile(*target.image));
+     bool built_release = target.image->xbe != IMAGE_XBE || Sha1(target.xbe) == kImageSha1;
++    // a launcher's build always has its stamp: a DLL without one there was cut short
++    if (!f && DataMoved()) return false;
+     if (!f) return built_release && built > fs::last_write_time(ExeDir() / (target.image->exe + L".exe"), ec);
+     std::string line;
+     return std::getline(f, line) && line == target.stamp;
+@@ -420,6 +426,10 @@
+ 
+ bool Build(std::vector<Target>& targets) {
+     Processes run;
++    // the stamp is written last and goes first, so a build a launcher stopped half way never passes for a whole one
++    std::error_code ec;
++    if (DataMoved())
++        for (const Target& target : targets) fs::remove(StampFile(*target.image), ec);
+     if (!Translate(targets, run)) return false;
+     std::vector<Job> jobs;
+     for (const Target& target : targets) AddJobs(*target.image, jobs);
+@@ -442,6 +452,7 @@
+             return L"The compiler folder is missing files. Extract the whole release again, then start the game.";
+         std::error_code ec;
+         fs::create_directories(WorkDir(*target.image), ec);
++        if (!ec) fs::create_directories(BuildDir(), ec);
+         if (ec)
+             return L"The game's folder cannot be written to. Move it somewhere you can write to, such as Documents.";
+     }
+@@ -749,8 +760,83 @@
+     return ok && g_start;
+ }
+ 
++// the bar's fraction with room for the steps before and after compiling
++float HeadlessFraction() {
++    switch (g_progress.stage.load()) {
++        case Stage::Translating:
++            return 0.02f;
++        case Stage::Compiling:
++            return 0.05f + 0.9f * Fraction();
++        case Stage::Linking:
++            return 0.97f;
++        default:
++            return 1.0f;
++    }
++}
++
++void PrintProgress() {
++    wchar_t fraction[16];
++    swprintf(fraction, 16, L"%.3f", HeadlessFraction());
++    std::wstring line = L"progress " + std::wstring(fraction) + L" " + StageText();
++    if (std::wstring left = TimeLeftText(); !left.empty() && g_progress.files_done >= g_progress.first_wave)
++        line += L", " + left;
++    Print(line);
++}
++
+ }  // namespace
+ 
++// --prepare: the same build as the first start's, for a launcher's setup step: no window and no questions, progress
++// on standard output, 0 when the code is built. Stopped at any point, the next run carries on from the finished
++// objects: unfinished ones are .tmp files written over, and the stamp is only there once the DLL is whole.
++int PrepareHeadless() {
++    GameFiles game;
++    if (!FindGame(game)) return 1;
++    std::wstring mutex_name = std::wstring(kGame.name) + L"-GameCode";
++    HANDLE lock = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
++    WaitForSingleObject(lock, INFINITE);
++    std::vector<Image> images = Images();
++    std::vector<Target> stale = StaleTargets(game, images);
++    if (stale.empty()) {
++        Print(L"progress 1 Already built");
++        return 0;
++    }
++    if (std::wstring blocker = Blocker(stale); !blocker.empty()) {
++        LOGE("Game code: %ls", blocker.c_str());
++        Print(blocker);
++        return 1;
++    }
++    for (const Target& target : stale) LOGR("Game code: building %ls.dll", target.image->exe.c_str());
++    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
++    std::atomic<bool> done{false};
++    bool ok = false;
++    std::thread worker([&] {
++        ok = Build(stale);
++        done = true;
++    });
++    // a line when the step or the file changes, and one a minute otherwise, so the launcher sees it is alive
++    std::wstring last;
++    int64_t printed = 0;
++    while (!done) {
++        std::wstring text = StageText();
++        if (text != last || NowMs() - printed > 60000) {
++            PrintProgress();
++            last = text;
++            printed = NowMs();
++        }
++        Sleep(200);
++    }
++    worker.join();
++    SetThreadExecutionState(ES_CONTINUOUS);
++    logx::Flush();
++    if (!ok) {
++        if (std::wstring tail = CompileLogTail(); !tail.empty()) Print(tail);
++        Print(L"Preparing the game failed. " + g_failure);
++        return 1;
++    }
++    Print(L"progress 1 The game is ready");
++    return 0;
++}
++
+ bool PrepareGameCode(const GameFiles& game) {
+     // one build at a time: a second copy of the game started meanwhile waits for it, then finds the DLL current
+     std::wstring mutex_name = std::wstring(kGame.name) + L"-GameCode";
+diff -ru --strip-trailing-cr a/runtime/app/game_files.cpp b/runtime/app/game_files.cpp
+--- a/runtime/app/game_files.cpp	2026-12-09 22:07:11.251924000 -0500
++++ b/runtime/app/game_files.cpp	2026-12-09 22:07:11.433880400 -0500
+@@ -9,6 +9,7 @@
+ #include <windows.h>
+ 
+ #include <algorithm>
++#include <cstring>
+ #include <cwctype>
+ #include <fstream>
+ #include <string_view>
+@@ -47,6 +48,12 @@
+     return false;
+ }
+ 
++// what stops the game from starting: a box for the player, or for --prepare the line a launcher reads
++void Refuse(const std::wstring& text) {
++    if (PrepareOnly()) Print(L"wrong-input game " + text);
++    else MessageBoxW(nullptr, text.c_str(), kGame.short_title, MB_ICONERROR);
++}
++
+ bool ReadHostFile(const fs::path& path, std::vector<uint8_t>& out) {
+     std::ifstream f(path, std::ios::binary);
+     if (!f) return false;
+@@ -74,7 +81,12 @@
+     fs::path assets = FindAssets();
+     std::vector<fs::path> isos;
+     std::error_code ec;
+-    if (!assets.empty())
++    // a copy named on the command line is the only one looked at: a folder as assets is, a file as a disc image
++    fs::path given = GameArgument();
++    bool image_given = !given.empty() && !fs::is_directory(given, ec);
++    if (!given.empty()) assets = image_given ? given.parent_path() : given;
++    if (image_given) isos.push_back(given);
++    else if (!assets.empty())
+         for (auto& e : fs::directory_iterator(assets, ec)) {
+             std::wstring ext = e.path().extension().wstring();
+             std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return wchar_t(std::towlower(c)); });
+@@ -104,7 +116,7 @@
+     };
+ 
+     std::vector<uint8_t> xbe;
+-    if (!assets.empty() && ReadHostFile(assets / IMAGE_XBE, xbe) && consider(assets, std::move(xbe), nullptr)) return true;
++    if (!image_given && !assets.empty() && ReadHostFile(assets / IMAGE_XBE, xbe) && consider(assets, std::move(xbe), nullptr)) return true;
+     for (const fs::path& iso : isos) {
+         auto disc = std::make_unique<kernel::Disc>();
+         std::string error;
+@@ -120,7 +132,14 @@
+     }
+ 
+     if (other_name.empty()) {
+-        MessageBoxW(nullptr, kGame.missing, kGame.short_title, MB_ICONERROR);
++        if (given.empty()) Refuse(kGame.missing);
++        else Refuse(L"No " + std::wstring(IMAGE_XBE, IMAGE_XBE + std::strlen(IMAGE_XBE)) + L" was found in " +
++                    given.filename().wstring() + L". Pick the game's disc image (.iso) or the folder with its files.");
++        return false;
++    }
++    if (PrepareOnly()) {
++        Print(L"wrong-input game " + other_name.filename().wstring() +
++              L" is a different release of the game than this build was made from.");
+         return false;
+     }
+     std::wstring text = other_name.filename().wstring() +
+diff -ru --strip-trailing-cr a/runtime/app/main.cpp b/runtime/app/main.cpp
+--- a/runtime/app/main.cpp	2026-12-09 22:07:11.186146300 -0500
++++ b/runtime/app/main.cpp	2026-12-09 22:07:11.465659600 -0500
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <csignal>
++#include <cstdlib>
+ #include <cwchar>
+ #include <thread>
+ 
+@@ -49,7 +50,7 @@
+         }
+         kernel::LogGuestStack(*t->ctx, 256);
+     }
+-    auto dir = ExeDir() / "CrashDumps";
++    auto dir = DataDir() / "CrashDumps";
+     CreateDirectoryW(dir.c_str(), nullptr);
+     SYSTEMTIME t;
+     GetLocalTime(&t);
+@@ -179,6 +180,51 @@
+     return std::filesystem::path(p).parent_path();
+ }
+ 
++std::filesystem::path DataDir() {
++    static const std::filesystem::path dir = [] {
++        const wchar_t* data = _wgetenv(L"RECOMPLAUNCHER_DATA");
++        if (!data || !*data) return ExeDir();
++        std::error_code ec;
++        std::filesystem::create_directories(data, ec);
++        return std::filesystem::path(data);
++    }();
++    return dir;
++}
++
++bool DataMoved() {
++    static const bool moved = DataDir() != ExeDir();
++    return moved;
++}
++
++std::filesystem::path GameArgument() {
++    constexpr std::wstring_view flag = L"--game";
++    for (int i = 1; i < __argc; i++) {
++        std::wstring_view arg = __wargv[i];
++        if (arg == flag) return i + 1 < __argc ? std::filesystem::path(__wargv[i + 1]) : std::filesystem::path();
++        if (arg.size() > flag.size() + 1 && arg.substr(0, flag.size()) == flag && arg[flag.size()] == L'=')
++            return std::filesystem::path(arg.substr(flag.size() + 1));
++    }
++    return {};
++}
++
++bool PrepareOnly() {
++    static const bool prepare = [] {
++        for (int i = 1; i < __argc; i++)
++            if (std::wstring_view(__wargv[i]) == L"--prepare") return true;
++        return false;
++    }();
++    return prepare;
++}
++
++void Print(const std::wstring& line) {
++    int length = WideCharToMultiByte(CP_UTF8, 0, line.data(), int(line.size()), nullptr, 0, nullptr, nullptr);
++    std::string text(size_t(length), '\0');
++    WideCharToMultiByte(CP_UTF8, 0, line.data(), int(line.size()), text.data(), length, nullptr, nullptr);
++    text += '\n';
++    DWORD written = 0;
++    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text.data(), DWORD(text.size()), &written, nullptr);
++}
++
+ int Instance() {
+     static const int n = [] {
+         const wchar_t* p = std::wcsstr(GetCommandLineW(), L"--instance");
+@@ -260,13 +306,16 @@
+     // one log a session: a relaunch into another image carries on its predecessor's
+     bool relaunched = std::wcsstr(GetCommandLineW(), L"--relaunched") != nullptr;
+     std::string log = app::kGame.log;
++    if (app::PrepareOnly()) log += "-prepare";
+     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
+-    logx::Init((app::ExeDir() / "logs").string(), log, relaunched);
++    logx::Init((app::DataDir() / "logs").string(), log, relaunched);
+     app::Load();
+     if (app::kGame.init) app::kGame.init();
+     if (relaunched && !logx::kVerbose) LOGR("Relaunched: %s", IMAGE_XBE);
+     else app::LogSystem();
+ 
++    if (app::PrepareOnly()) return app::PrepareHeadless();
++
+     app::GameFiles game;
+     if (!app::FindGame(game)) return 1;
+     if (!app::PrepareGameCode(game)) return 1;
+@@ -304,7 +353,7 @@
+     std::wstring hdd = app::Instance() > 1 ? L"hdd" + std::to_wstring(app::Instance()) : L"hdd";
+     if (app::Instance())
+         SetWindowTextW(app::g_hwnd, (std::wstring(app::kGame.title) + L" [" + std::to_wstring(app::Instance()) + L"]").c_str());
+-    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / hdd).string())) {
++    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::DataDir() / hdd).string())) {
+         MessageBoxW(app::g_hwnd, L"The game failed to start, see the log in the logs folder.", app::kGame.short_title,
+                     MB_ICONERROR);
+         return 1;
 diff -ru --strip-trailing-cr a/runtime/app/settings.cpp b/runtime/app/settings.cpp
 --- a/runtime/app/settings.cpp	2026-12-09 17:04:57.686170500 -0500
-+++ b/runtime/app/settings.cpp	2026-12-09 21:02:55.563463000 -0500
++++ b/runtime/app/settings.cpp	2026-12-09 22:07:11.501388100 -0500
+@@ -37,7 +37,7 @@
+     return fallback;
+ }
+ 
+-std::filesystem::path File() { return ExeDir() / kGame.settings; }
++std::filesystem::path File() { return DataDir() / kGame.settings; }
+ 
+ }  // namespace
+ 
 @@ -66,8 +66,12 @@
      s.width = t["width"].value_or(s.width);
      s.height = t["height"].value_or(s.height);
@@ -63,7 +388,7 @@ diff -ru --strip-trailing-cr a/runtime/app/settings.cpp b/runtime/app/settings.c
  }
 diff -ru --strip-trailing-cr a/runtime/gpu/backend_common.cpp b/runtime/gpu/backend_common.cpp
 --- a/runtime/gpu/backend_common.cpp	2026-12-09 21:03:14.552032700 -0500
-+++ b/runtime/gpu/backend_common.cpp	2026-12-09 21:02:55.385732000 -0500
++++ b/runtime/gpu/backend_common.cpp	2026-12-09 22:07:11.539919800 -0500
 @@ -4,6 +4,7 @@
  #include <wrl/client.h>
  
@@ -114,7 +439,7 @@ diff -ru --strip-trailing-cr a/runtime/gpu/backend_common.cpp b/runtime/gpu/back
 +bool app::HdrOutput() { return gpu::g_hdr_output && Get().hdr; }
 diff -ru --strip-trailing-cr a/runtime/gpu/backend_common.h b/runtime/gpu/backend_common.h
 --- a/runtime/gpu/backend_common.h	2026-12-09 21:03:14.551025100 -0500
-+++ b/runtime/gpu/backend_common.h	2026-12-09 21:02:55.351281600 -0500
++++ b/runtime/gpu/backend_common.h	2026-12-09 22:07:11.573534600 -0500
 @@ -310,5 +310,10 @@
  // the output showing monitor mon, false when no adapter has it; Windows' SDR brightness there in nits
  bool FindOutput(IDXGIFactory4* factory, HMONITOR mon, DXGI_OUTPUT_DESC1& desc);
@@ -128,7 +453,7 @@ diff -ru --strip-trailing-cr a/runtime/gpu/backend_common.h b/runtime/gpu/backen
  }  // namespace gpu
 diff -ru --strip-trailing-cr a/runtime/gpu/d3d11.cpp b/runtime/gpu/d3d11.cpp
 --- a/runtime/gpu/d3d11.cpp	2026-12-09 21:03:14.554546400 -0500
-+++ b/runtime/gpu/d3d11.cpp	2026-12-09 21:02:55.502063400 -0500
++++ b/runtime/gpu/d3d11.cpp	2026-12-09 22:07:11.608759400 -0500
 @@ -341,6 +341,8 @@
      // Present, in call order, each callee right after its caller
      void FinishCapture(const Surface& front);
@@ -260,7 +585,7 @@ diff -ru --strip-trailing-cr a/runtime/gpu/d3d11.cpp b/runtime/gpu/d3d11.cpp
      ID3D11RenderTargetView* bb = bb_rtv_.Get();
 diff -ru --strip-trailing-cr a/runtime/gpu/d3d12.cpp b/runtime/gpu/d3d12.cpp
 --- a/runtime/gpu/d3d12.cpp	2026-12-09 21:03:14.553537000 -0500
-+++ b/runtime/gpu/d3d12.cpp	2026-12-09 21:02:55.466580400 -0500
++++ b/runtime/gpu/d3d12.cpp	2026-12-09 22:07:11.637359500 -0500
 @@ -341,6 +341,8 @@
      // Present, in call order, each callee right after its caller; DrawFrame runs the two after it
      void FinishCapture(const Surface& front);
@@ -389,7 +714,7 @@ diff -ru --strip-trailing-cr a/runtime/gpu/d3d12.cpp b/runtime/gpu/d3d12.cpp
      D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), kRtvCount + bi, rtv_inc_);
 diff -ru --strip-trailing-cr a/runtime/gpu/pass_hlsl.h b/runtime/gpu/pass_hlsl.h
 --- a/runtime/gpu/pass_hlsl.h	2026-12-09 21:02:48.555043400 -0500
-+++ b/runtime/gpu/pass_hlsl.h	2026-12-09 21:02:55.319693600 -0500
++++ b/runtime/gpu/pass_hlsl.h	2026-12-09 22:07:11.668983900 -0500
 @@ -67,13 +67,21 @@
      float3 y = pow(saturate(nits / 10000), 0.1593017578125);
      return pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375);
@@ -415,9 +740,21 @@ diff -ru --strip-trailing-cr a/runtime/gpu/pass_hlsl.h b/runtime/gpu/pass_hlsl.h
  }
  )";
  
+diff -ru --strip-trailing-cr a/runtime/gpu/texturedumper.cpp b/runtime/gpu/texturedumper.cpp
+--- a/runtime/gpu/texturedumper.cpp	2026-12-09 22:07:11.284739500 -0500
++++ b/runtime/gpu/texturedumper.cpp	2026-12-09 22:07:11.713527400 -0500
+@@ -494,7 +494,7 @@
+     Latched now{s.custom_textures, s.dump_textures, s.texture_dump_format};
+     if (now == g.set) return false;
+     g.set = now;
+-    fs::path root = app::ExeDir() / "textures";
++    fs::path root = app::DataDir() / "textures";
+     g.pack_dir = root / "replacement";
+     if (now.dumping) {
+         g.dump_dir = root / "dumps";
 diff -ru --strip-trailing-cr a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
 --- a/runtime/gpu/vulkan.cpp	2026-12-09 21:03:14.553537000 -0500
-+++ b/runtime/gpu/vulkan.cpp	2026-12-09 21:02:55.432028700 -0500
++++ b/runtime/gpu/vulkan.cpp	2026-12-09 22:07:11.750346500 -0500
 @@ -2923,6 +2923,7 @@
      vsync_ = vsync;
      hdr_want_ = hdr;
@@ -438,7 +775,7 @@ diff -ru --strip-trailing-cr a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
  
 diff -ru --strip-trailing-cr a/runtime/kernel/files.cpp b/runtime/kernel/files.cpp
 --- a/runtime/kernel/files.cpp	2026-12-09 17:04:57.686170500 -0500
-+++ b/runtime/kernel/files.cpp	2026-12-09 21:02:55.595105200 -0500
++++ b/runtime/kernel/files.cpp	2026-12-09 22:07:11.779984500 -0500
 @@ -73,6 +73,9 @@
      const Disc::Entry* entry = nullptr;  // on the disc image instead of a host path
      bool dir = false;
