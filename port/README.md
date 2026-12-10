@@ -1,0 +1,151 @@
+# Frogger: Ancient Shadow (Xbox, USA) - static recompilation to PC
+
+Native 64-bit Windows build of the original Xbox game, made with
+[Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) (the toolkit behind the BLACK and Athelas ports).
+The game's x86 code is translated to C++ ahead of time; the Xbox kernel, Direct3D 8, DirectSound and input
+libraries are replaced by the toolkit's Windows implementations (Direct3D 12 / XAudio2 / SDL3).
+
+No game files belong in a repository: `assets/` and `generated/` come from your own disc.
+
+## Status
+
+Unofficial, and a work in progress. Tested from boot through: loading screen, title, main menu, name entry, save
+to the hard disk, the opening cutscene, in-game dialogue and hopping around the first village, at 60 and 120
+frames a second, in a window, on Direct3D 12.
+
+Not verified: audio by ear (the title music stream opens and no audio errors are logged), a real controller,
+anything past the first village, fullscreen and borderless modes, how HDR looks on a display (it starts on all
+three renderers), and the Vulkan and Direct3D 11 renderers beyond the title screen.
+
+## Run
+
+`bin\Frogger.exe` (it finds `assets\` one folder up). Settings are in `bin\settings.toml`; saves go to `bin\hdd\`.
+
+Keyboard (added by this port, `src/common/keyboard.cpp`), merged with a controller on port 1 if one is plugged in:
+
+| Key | Pad |
+| --- | --- |
+| Arrow keys | D-pad |
+| W A S D | Left stick |
+| Enter / Backspace | Start / Back |
+| Space or Z | A |
+| X or Esc | B |
+| C / V | X / Y |
+| Q / E | Left / right trigger |
+| 1 / 2 | White / black |
+
+## Recomp settings menu
+
+Open the game's own **Options** screen from the title menu and press **X** (the **C** key): the hint
+"X RECOMP SETTINGS" sits beside the screen's "Y DEFAULT". **F1** opens the same menu anywhere, also in a level.
+Up / Down select, Left / Right change, B (or X key / Esc, Start, F1) saves to `bin\settings.toml` and closes.
+While it is open the game gets no input.
+
+| Setting | What it does |
+| --- | --- |
+| Display mode | Windowed, Borderless or Fullscreen. Applied on closing the menu. |
+| Resolution | The desktop's, or any mode the monitor lists. Applied on closing the menu. |
+| Widescreen | On: a 16:9 picture with a wider view of the world on a 16:9 or wider output. Off: the original 4:3 picture, with bars at the sides. Live. |
+| Render scale | Internal resolution, 50% to 200% of the output height. |
+| VSync | On or off. |
+| FPS cap | 30, 60, the monitor's refresh rate, 120, 144, 240 or unlimited. The game plays at normal speed at any of them (see High frame rates below). Applies at once. |
+| HDR | HDR10 output, on any of the three renderers. Needs HDR turned on for the display in Windows; the row's note says whether it is active. Applies at once. |
+| HDR paper white | Slider, 80 to 500 nits: how bright the picture's white is. |
+| HDR peak brightness | Slider, 400 to 4000 nits: how bright the brightest highlights get. Set it to the display's peak. |
+| Texture filtering | The game's own, or 2x to 16x anisotropic. |
+| Audio output | Auto, Stereo, Surround or Mono. |
+| Skip logos | Goes from the loading screen straight to the title menu, leaving out the Konami and Dolby logos and the "press START" prompt. Next start. |
+| Skip opening cutscene | A new story goes straight to the save prompt and the first conversation, leaving out the opening story cutscene. Off by default. |
+| Renderer | Direct3D 12, Direct3D 11 or Vulkan. Next start. |
+
+### High frame rates
+
+The game needs nothing changed to run above 60 frames a second at normal speed. Each frame it reads the processor's
+time stamp counter (`0x1CB20`), turns the time since the last frame into seconds, keeps that between 1/1000 and 1/5
+of a second and stores it at `0x333440`, which about 900 places in the game multiply their movement by. So it plays
+at the same speed from 5 to 1000 frames a second, and raising the FPS cap gives real extra frames, not repeats.
+
+The same scripted run at 60 and at 120 frames a second (new story, the first conversation, then hopping about the
+first area) gave matching pictures at matching times, with the game's own step at 1/60 and 1/120 of a second.
+
+VSync holds the frame rate to the monitor's refresh rate whatever the cap says.
+
+### HDR
+
+The game draws an ordinary 8 bit picture. With HDR on, the runtime makes its swap chain HDR10 (10 bit, BT.2020,
+PQ) and a last pass (`kSdrHdr10Hlsl` in the runtime's `gpu/pass_hlsl.h`) puts the picture into it: white at the
+paper white setting, and the brighter half of the picture stretched up towards the peak setting, steeply, so
+only real highlights get near the peak. With the peak at or under the paper white the picture is shown as in SDR,
+only at that white. The recomp menu and its hint are drawn separately at paper white and are not stretched.
+
+With HDR off the output is as before: an SDR swap chain on Direct3D 11 and 12, which Windows shows at its own
+SDR brightness (on Vulkan the runtime does that step itself when Windows HDR is on). The settings are `hdr`,
+`hdr_paper_white` and `hdr_peak` in `settings.toml`. These are runtime changes, in `runtime-fixes.patch`.
+
+How it is put together:
+
+- The menu is `src/common/recomp_menu.cpp`, drawn with Dear ImGui through the runtime's `ui` hook and driven from
+  the `pad` hook, so a controller and the keyboard both work.
+- It knows the Options screen is up from a `[[hook]]` on the title scene's call to that screen's per-frame function
+  (`0x15D220`). The game's menu text is in its data files, so the entry is a hint on that screen and not a row in
+  its list.
+- Skip opening cutscene is a `[[hook]]` on the title scene's scene request (`0x15E58E`): a new story asks for scene
+  `(2, 1, 8, 0, 0)`, the cutscene, and it is changed to `(2, 1, 0, 0, 6)`, the scene the cutscene itself asks for
+  when it ends (`0x1147B0`).
+- Widescreen is three hooks in `src/game/hooks.cpp`: `RwCameraSetViewWindow` (`0x1BDB20`) gets a 16:9 view window
+  for a 4:3 one, so RenderWare shows and culls for the wider view, and RenderWare's two 2D draw functions
+  (`0x1D0050`, `0x1D0080`) have their vertices pulled in around the middle of the screen so the HUD, text and menus
+  keep their shape. Vertices on the left or right screen edge stay there, so fades, backdrops and frames still
+  fill the screen. Only draws aimed at the screen are touched: the same functions also draw into textures (the
+  characters' shadow is one), and those are told apart by the render target's size. The runtime got a `widescreen` setting for it (in `runtime-fixes.patch`).
+- With the wider view, a few things the game parks just off a 4:3 screen can be seen at the edges (the Options
+  sign's posts on the title screen, for one).
+
+## Build
+
+Needs Visual Studio 2022 Build Tools (C++), LLVM clang, CMake and Ninja, and your own copy of the game.
+
+1. Get the toolkit and apply this port's changes to it (made against its commit `4a07436`):
+
+       git clone https://github.com/TGP482/XboxXBE-Recomp third_party/xr
+       git -C third_party/xr apply ../../port/runtime-fixes.patch
+
+2. Put the game in `port\assets`: `python tools\xiso.py extract <iso> port\assets` pulls the files out of a
+   disc image.
+3. Configure once, then build and start it, from the folder above this one:
+
+       cd port && env.bat cmake --preset release && cd ..
+       powershell -ExecutionPolicy Bypass -File tools\iterate.ps1 -Seconds 30 -KeepRunning
+
+That builds, copies the result to `bin\` and starts the game; the first build recompiles the game's code into
+`port\generated` and takes a long while. `env.bat <command>` runs any command with the toolchain set up. The
+build folders go under `build\` beside `port\`, or under the folder named by the `FROGGER_BUILD` environment
+variable: use that if the project sits in a deep folder, because the dependencies' paths get too long.
+
+## What had to be done for this game
+
+`config/game.toml` was written by the toolkit's `xbe_symbols` scanner (XDK 5849), then completed by hand. The
+lines marked `identified by hand` are:
+
+- ten DirectSound functions the 5849 signature set has no bytes for (`DownloadEffectsImage`, `GetEffectData`,
+  `CommitEffectData`, `GetOutputLevels`, `StopEx`, `SetOutputBuffer`, `SetAllParameters`, `SetRolloffCurve`,
+  `SetPlayRegion`, `SetFormat`);
+- `D3DDevice_SetPalette` (RenderWare uses palettized textures; without it they draw as noise);
+- `XPP_GamepadType`, the device-type record the game passes to `XInputOpen`;
+- one function entry (`0x1FFF10`, a CRT string routine RenderWare installs as a callback).
+
+`runtime-fixes.patch` holds the changes made to the toolkit's runtime: the `widescreen` setting, HDR output
+(see above), and two fixes in `runtime/kernel/files.cpp` needed by RenderWare's asynchronous file reader:
+
+- a file handle opened for asynchronous I/O no longer has its position advanced by reads that give their own
+  offset (the game advances it itself, so every other block was being skipped);
+- such reads return `STATUS_PENDING` with the result already in the status block and the event set, as a disc
+  read does on the console (returning success made RenderWare re-enter a lock it already held).
+
+## Tools (in `..\tools`)
+
+- `xiso.py` - list / extract an Xbox disc image
+- `xbeinfo.py` - XBE header, sections, library versions, kernel imports
+- `xdis.py`, `seclist.py`, `missed.py` - disassembly helpers used to find the functions above
+- `sample.py` - samples a running build and shows which guest functions each thread is in
+- `iterate.ps1`, `dbgrun.ps1`, `dbgkeys.ps1`, `shot.ps1`, `keys.ps1` - build, run, screenshot and key-press scripts

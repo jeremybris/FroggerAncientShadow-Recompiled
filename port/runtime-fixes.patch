@@ -1,0 +1,493 @@
+diff -ru --strip-trailing-cr a/runtime/app/app.h b/runtime/app/app.h
+--- a/runtime/app/app.h	2026-12-09 17:04:57.686170500 -0500
++++ b/runtime/app/app.h	2026-12-09 21:02:55.533684900 -0500
+@@ -28,8 +28,14 @@
+     DisplayMode display_mode = DisplayMode::Borderless;
+     uint32_t width = 0, height = 0;  // 0 is the desktop mode
+     uint32_t render_percent = 100;   // of the output height
++    bool widescreen = true;          // false: 4:3 on any output
+     uint32_t fps_cap = 60;           // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
+     bool vsync = true;
++    // HDR10 output where Windows HDR is on for the window's display: the picture's white and its brightest
++    // highlights in nits. A peak at or under the white shows the picture as SDR does, only at that white.
++    bool hdr = false;
++    uint32_t hdr_paper_white = 200;
++    uint32_t hdr_peak = 1000;
+     uint32_t aniso = 0;              // 0 as the game asks
+     Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
+     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
+@@ -40,6 +46,7 @@
+ };
+ 
+ Settings& Get();
++bool HdrOutput();  // the picture is going out as HDR10 just now
+ void Load();
+ void Save();
+ void LogSettings();  // every setting, as the settings file has them
+diff -ru --strip-trailing-cr a/runtime/app/settings.cpp b/runtime/app/settings.cpp
+--- a/runtime/app/settings.cpp	2026-12-09 17:04:57.686170500 -0500
++++ b/runtime/app/settings.cpp	2026-12-09 21:02:55.563463000 -0500
+@@ -66,8 +66,12 @@
+     s.width = t["width"].value_or(s.width);
+     s.height = t["height"].value_or(s.height);
+     s.render_percent = t["render_percent"].value_or(s.render_percent);
++    s.widescreen = t["widescreen"].value_or(s.widescreen);
+     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
+     s.vsync = t["vsync"].value_or(s.vsync);
++    s.hdr = t["hdr"].value_or(s.hdr);
++    s.hdr_paper_white = std::clamp(t["hdr_paper_white"].value_or(s.hdr_paper_white), 80u, 500u);
++    s.hdr_peak = std::clamp(t["hdr_peak"].value_or(s.hdr_peak), 400u, 4000u);
+     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
+     s.renderer = ParseRenderer(t, s.renderer);
+     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
+@@ -91,8 +95,12 @@
+                   {"width", int64_t(s.width)},
+                   {"height", int64_t(s.height)},
+                   {"render_percent", int64_t(s.render_percent)},
++                  {"widescreen", s.widescreen},
+                   {"fps_cap", int64_t(s.fps_cap)},
+                   {"vsync", s.vsync},
++                  {"hdr", s.hdr},
++                  {"hdr_paper_white", int64_t(s.hdr_paper_white)},
++                  {"hdr_peak", int64_t(s.hdr_peak)},
+                   {"anisotropic_filtering", int64_t(s.aniso)},
+                   {"renderer", kRenderers[uint32_t(s.renderer)]},
+                   {"custom_textures", s.custom_textures},
+@@ -170,6 +178,7 @@
+ 
+ // asked per frame and per HUD quad: CachedOutput costs a monitor lookup, the registry only on a change
+ bool Widescreen() {
++    if (!Get().widescreen) return false;
+     Mode m = CachedOutput();
+     return m.width * 2 >= m.height * 3;  // 3:2 or wider
+ }
+diff -ru --strip-trailing-cr a/runtime/gpu/backend_common.cpp b/runtime/gpu/backend_common.cpp
+--- a/runtime/gpu/backend_common.cpp	2026-12-09 21:03:14.552032700 -0500
++++ b/runtime/gpu/backend_common.cpp	2026-12-09 21:02:55.385732000 -0500
+@@ -4,6 +4,7 @@
+ #include <wrl/client.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <cstring>
+ #include <cwchar>
+@@ -885,4 +886,39 @@
+     return kDefaultPaperNits;
+ }
+ 
++bool DisplayHdr(HWND hwnd) {
++    static HMONITOR asked = nullptr;
++    static ULONGLONG next = 0;
++    static bool on = false;
++    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
++    ULONGLONG now = GetTickCount64();
++    if (mon == asked && now < next) return on;
++    asked = mon;
++    next = now + 1000;
++    // a factory made before Windows HDR was switched no longer tells, so each asking makes its own
++    Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
++    DXGI_OUTPUT_DESC1 desc{};
++    bool found = SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) && FindOutput(factory.Get(), mon, desc);
++    bool now_on = found && desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
++    // XBE_FORCE_HDR: an HDR10 swap chain on an SDR display too, which Windows then shows as SDR, to test the pass
++    if (GetEnvironmentVariableW(L"XBE_FORCE_HDR", nullptr, 0)) now_on = true;
++    if (now_on != on) LOGR("Display HDR: %s", now_on ? "on" : "off");
++    return on = now_on;
++}
++
++namespace {
++std::atomic<bool> g_hdr_output{false};
++}  // namespace
++void SetHdrOutput(bool on) { g_hdr_output = on; }
++
++void HdrPassConstants(float white, float p[4]) {
++    const app::Settings& s = app::Get();
++    p[0] = s.hdr ? float(s.hdr_paper_white) : white;
++    p[1] = s.hdr ? float(s.hdr_peak) : 0;
++    p[2] = p[0];
++    p[3] = 0;
++}
++
+ }  // namespace gpu
++
++bool app::HdrOutput() { return gpu::g_hdr_output && Get().hdr; }
+diff -ru --strip-trailing-cr a/runtime/gpu/backend_common.h b/runtime/gpu/backend_common.h
+--- a/runtime/gpu/backend_common.h	2026-12-09 21:03:14.551025100 -0500
++++ b/runtime/gpu/backend_common.h	2026-12-09 21:02:55.351281600 -0500
+@@ -310,5 +310,10 @@
+ // the output showing monitor mon, false when no adapter has it; Windows' SDR brightness there in nits
+ bool FindOutput(IDXGIFactory4* factory, HMONITOR mon, DXGI_OUTPUT_DESC1& desc);
+ float SdrWhiteNits(HMONITOR mon);
++// Windows HDR is on for the display showing the window, asked again at most once a second
++bool DisplayHdr(HWND hwnd);
++// kSdrHdr10Hlsl's p0 for an HDR10 swap chain: the HDR settings, or without them SDR at white, Windows' SDR white
++void HdrPassConstants(float white, float p[4]);
++void SetHdrOutput(bool on);  // for app::HdrOutput
+ 
+ }  // namespace gpu
+diff -ru --strip-trailing-cr a/runtime/gpu/d3d11.cpp b/runtime/gpu/d3d11.cpp
+--- a/runtime/gpu/d3d11.cpp	2026-12-09 21:03:14.554546400 -0500
++++ b/runtime/gpu/d3d11.cpp	2026-12-09 21:02:55.502063400 -0500
+@@ -341,6 +341,8 @@
+     // Present, in call order, each callee right after its caller
+     void FinishCapture(const Surface& front);
+     void ResizeSwap();
++    bool SetSwapMode(uint32_t w, uint32_t h, bool hdr);
++    void DrawHdr10Frame(Target* t);
+     void UploadGammaRamp();
+     void DrawFrame(Target* t);
+     void BlitFrame(Target& t);
+@@ -373,6 +375,11 @@
+     ComPtr<ID3D11DeviceContext> ctx_;
+     ComPtr<IDXGISwapChain1> swap_;
+     ComPtr<ID3D11RenderTargetView> bb_rtv_;
++    // HDR10 output: the frame and the panel each go into a target of their own, then both into the back buffer
++    bool hdr_out_ = false;     // the swap chain is HDR10
++    bool hdr_failed_ = false;  // it could not be made so
++    ComPtr<ID3D11RenderTargetView> hdr_rtv_[2];
++    ComPtr<ID3D11ShaderResourceView> hdr_srv_[2];
+     bool tearing_ = false;
+     bool ready_ = false;  // ImGui's renderer is set up
+     uint32_t bb_w_ = 0;
+@@ -1816,19 +1823,65 @@
+     GetClientRect(hwnd, &rc);
+     uint32_t w = std::max<LONG>(rc.right - rc.left, 1);
+     uint32_t h = std::max<LONG>(rc.bottom - rc.top, 1);
+-    if (w == bb_w_ && h == bb_h_) return;
++    bool hdr = app::Get().hdr && !hdr_failed_ && DisplayHdr(hwnd);
++    if (w == bb_w_ && h == bb_h_ && hdr == hdr_out_) return;
+     // the context lets go of the back buffer first
+     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
++    ID3D11ShaderResourceView* none[2] = {};
++    ctx_->PSSetShaderResources(0, 2, none);
+     bound_rt_ = bound_ds_ = nullptr;
+     bb_rtv_.Reset();
++    for (int i = 0; i < 2; i++) {
++        hdr_rtv_[i].Reset();
++        hdr_srv_[i].Reset();
++    }
+     ctx_->Flush();
+-    UINT flags = tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+-    if (FAILED(swap_->ResizeBuffers(kSwapBuffers, w, h, kBgra, flags))) LOGE("d3d11: back buffers not resized");
++    if (hdr && !SetSwapMode(w, h, true)) {
++        LOGE("d3d11: no HDR10 swap chain, staying SDR");
++        hdr_failed_ = true;
++        hdr = false;
++        for (int i = 0; i < 2; i++) {
++            hdr_rtv_[i].Reset();
++            hdr_srv_[i].Reset();
++        }
++    }
++    if (!hdr && !SetSwapMode(w, h, false)) LOGE("d3d11: back buffers not resized");
++    if (hdr != hdr_out_) LOGR("d3d11: %s output", hdr ? "HDR10" : "SDR");
++    hdr_out_ = hdr;
++    SetHdrOutput(hdr);
+     CreateBackBufferView();
+     bb_w_ = w;
+     bb_h_ = h;
+ }
+ 
++// the back buffers at this size as HDR10 or SDR; HDR10 with the frame's and the panel's targets for its pass
++bool D3D11Backend::SetSwapMode(uint32_t w, uint32_t h, bool hdr) {
++    UINT flags = tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
++    if (FAILED(swap_->ResizeBuffers(kSwapBuffers, w, h, hdr ? kHdr10Format : kBgra, flags))) return false;
++    ComPtr<IDXGISwapChain3> swap3;
++    bool spaced = SUCCEEDED(swap_.As(&swap3)) &&
++                  SUCCEEDED(swap3->SetColorSpace1(hdr ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
++                                                      : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709));
++    if (!hdr) return true;
++    if (!spaced) return false;
++    D3D11_TEXTURE2D_DESC td{};
++    td.Width = w;
++    td.Height = h;
++    td.MipLevels = td.ArraySize = 1;
++    td.Format = kBgra;
++    td.SampleDesc.Count = 1;
++    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
++    for (int i = 0; i < 2; i++) {
++        ComPtr<ID3D11Texture2D> tex;
++        if (FAILED(dev_->CreateTexture2D(&td, nullptr, &tex)) ||
++            FAILED(dev_->CreateRenderTargetView(tex.Get(), nullptr, &hdr_rtv_[i])) ||
++            FAILED(dev_->CreateShaderResourceView(tex.Get(), nullptr, &hdr_srv_[i]))) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ void D3D11Backend::UploadGammaRamp() {
+     constexpr uint32_t kRampBytes = 256 * 4;  // one BGRA texel per ramp entry
+     ramp_dirty_ = false;
+@@ -1872,7 +1925,38 @@
+     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+ }
+ 
++constexpr uint64_t kHdr10PassKey = 0x4D10;
++
++// the frame and the panel each into a target of their own, then both into the HDR10 back buffer
++void D3D11Backend::DrawHdr10Frame(Target* t) {
++    const Pass* pass = EnsurePass(kHdr10PassKey, kSdrHdr10Hlsl, "vs", "psmain");
++    if (!pass) return;
++    const float clear[2][4] = {{0, 0, 0, 1}, {0, 0, 0, 0}};
++    ID3D11ShaderResourceView* none[2] = {};
++    ctx_->PSSetShaderResources(0, 2, none);
++    for (int i = 0; i < 2; i++) {
++        ID3D11RenderTargetView* rt = hdr_rtv_[i].Get();
++        ctx_->ClearRenderTargetView(rt, clear[i]);
++        ctx_->OMSetRenderTargets(1, &rt, nullptr);
++        bound_rt_ = bound_ds_ = nullptr;
++        if (i == 0 && t) BlitFrame(*t);
++        if (i == 1) RenderUi();
++    }
++    ID3D11RenderTargetView* bb = bb_rtv_.Get();
++    ctx_->OMSetRenderTargets(1, &bb, nullptr);
++    SetFullViewport(bb_w_, bb_h_);
++    ID3D11ShaderResourceView* views[2] = {hdr_srv_[0].Get(), hdr_srv_[1].Get()};
++    ctx_->PSSetShaderResources(0, 2, views);
++    float p[4];
++    HdrPassConstants(kDefaultPaperNits, p);
++    BindPass(*pass, p, sizeof(p));
++    ctx_->Draw(3, 0);
++    ctx_->PSSetShaderResources(0, 2, none);
++    constants_held_ = false;
++}
++
+ void D3D11Backend::DrawFrame(Target* t) {
++    if (hdr_out_) return DrawHdr10Frame(t);
+     float black[4] = {0, 0, 0, 1};
+     ctx_->ClearRenderTargetView(bb_rtv_.Get(), black);
+     ID3D11RenderTargetView* bb = bb_rtv_.Get();
+diff -ru --strip-trailing-cr a/runtime/gpu/d3d12.cpp b/runtime/gpu/d3d12.cpp
+--- a/runtime/gpu/d3d12.cpp	2026-12-09 21:03:14.553537000 -0500
++++ b/runtime/gpu/d3d12.cpp	2026-12-09 21:02:55.466580400 -0500
+@@ -341,6 +341,8 @@
+     // Present, in call order, each callee right after its caller; DrawFrame runs the two after it
+     void FinishCapture(const Surface& front);
+     void ResizeSwap();
++    bool CreateHdrSources(uint32_t w, uint32_t h);
++    void DrawHdr10Frame(Target* t, uint32_t bi);
+     void UploadGammaRamp();
+     void DrawFrame(Target* t, uint32_t bi);
+     void BlitFrame(Target& t);
+@@ -425,6 +427,11 @@
+     ComPtr<ID3D12CommandQueue> queue_;
+     ComPtr<IDXGISwapChain3> swap_;
+     ComPtr<ID3D12Resource> bb_[kFrames];
++    // HDR10 output: the frame and the panel each go into a target of their own, then both into the back buffer
++    bool hdr_out_ = false;     // the swap chain is HDR10
++    bool hdr_failed_ = false;  // it could not be made so
++    ComPtr<ID3D12Resource> hdr_src_[2];
++    D3D12_RESOURCE_STATES hdr_state_[2] = {};
+     ComPtr<ID3D12Fence> fence_;
+     HANDLE event_ = nullptr;
+     bool ready_ = false;  // Init got as far as ImGui's renderer
+@@ -637,7 +644,7 @@
+ void D3D12Backend::CreateHeaps() {
+     srv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCount, true, srv_heap_);
+     smp_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerCount, true, smp_heap_);
+-    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kRtvCount + kFrames, false, rtv_heap_);
++    rtv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kRtvCount + kFrames + 2, false, rtv_heap_);
+     dsv_inc_ = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvCount, false, dsv_heap_);
+     CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, true, ui_heap_);
+     for (uint32_t i = kRtvCount; i-- > 0;) free_rtv_.push_back(i);
+@@ -2241,18 +2248,59 @@
+     GetClientRect(hwnd, &rc);
+     uint32_t w = std::max<LONG>(rc.right - rc.left, 1);
+     uint32_t h = std::max<LONG>(rc.bottom - rc.top, 1);
+-    if (w == bb_w_ && h == bb_h_) return;
++    bool hdr = app::Get().hdr && !hdr_failed_ && DisplayHdr(hwnd);
++    if (w == bb_w_ && h == bb_h_ && hdr == hdr_out_) return;
+     Flush();
+     for (auto& f : frames_) {
+         if (f.fence) WaitFence(f.fence);
+     }
+     for (auto& b : bb_) b.Reset();
+-    swap_->ResizeBuffers(kFrames, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
++    for (auto& s : hdr_src_) s.Reset();
++    UINT flags = tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
++    if (hdr) {
++        hdr = SUCCEEDED(swap_->ResizeBuffers(kFrames, w, h, kHdr10Format, flags)) &&
++              SUCCEEDED(swap_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)) && CreateHdrSources(w, h);
++        if (!hdr) {
++            LOGE("d3d12: no HDR10 swap chain, staying SDR");
++            hdr_failed_ = true;
++            for (auto& s : hdr_src_) s.Reset();
++        }
++    }
++    if (!hdr) {
++        swap_->ResizeBuffers(kFrames, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, flags);
++        swap_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
++    }
++    if (hdr != hdr_out_) LOGR("d3d12: %s output", hdr ? "HDR10" : "SDR");
++    hdr_out_ = hdr;
++    SetHdrOutput(hdr);
+     CreateBackBufferViews();
+     bb_w_ = w;
+     bb_h_ = h;
+ }
+ 
++// the frame's and the panel's targets for the HDR10 pass, as large as the back buffer
++bool D3D12Backend::CreateHdrSources(uint32_t w, uint32_t h) {
++    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
++    D3D12_RESOURCE_DESC td{};
++    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++    td.Width = w;
++    td.Height = h;
++    td.DepthOrArraySize = 1;
++    td.MipLevels = 1;
++    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++    td.SampleDesc.Count = 1;
++    td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
++    for (int i = 0; i < 2; i++) {
++        hdr_state_[i] = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, hdr_state_[i], nullptr,
++                                                 IID_PPV_ARGS(&hdr_src_[i])))) {
++            return false;
++        }
++        dev_->CreateRenderTargetView(hdr_src_[i].Get(), nullptr, Cpu(rtv_heap_.Get(), kRtvCount + kFrames + i, rtv_inc_));
++    }
++    return true;
++}
++
+ void D3D12Backend::FinishCapture(const Surface& front) {
+     CapStep(Surface{});
+     if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
+@@ -2320,7 +2368,33 @@
+     ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl_.Get());
+ }
+ 
++// the frame and the panel each into a target of their own, then both into the HDR10 back buffer
++void D3D12Backend::DrawHdr10Frame(Target* t, uint32_t bi) {
++    const float clear[2][4] = {{0, 0, 0, 1}, {0, 0, 0, 0}};
++    for (int i = 0; i < 2; i++) {
++        D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), kRtvCount + kFrames + i, rtv_inc_);
++        Transition(hdr_src_[i].Get(), hdr_state_[i], D3D12_RESOURCE_STATE_RENDER_TARGET);
++        cl_->ClearRenderTargetView(rh, clear[i], 0, nullptr);
++        cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
++        bound_rt_ = bound_ds_ = nullptr;
++        if (i == 0 && t) BlitFrame(*t);
++        if (i == 1) RenderUi();
++    }
++    Begin();  // the panel's renderer left its own heaps bound
++    for (int i = 0; i < 2; i++) Transition(hdr_src_[i].Get(), hdr_state_[i], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++    D3D12_RESOURCE_STATES bs = D3D12_RESOURCE_STATE_PRESENT;
++    Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_RENDER_TARGET);
++    ID3D12Resource* const src[3] = {hdr_src_[0].Get(), hdr_src_[1].Get(), nullptr};
++    const DXGI_FORMAT fmt[3] = {kBgra, kBgra, kBgra};
++    float p[8] = {};
++    HdrPassConstants(kDefaultPaperNits, p);
++    Pass(kSdrHdr10Hlsl, "psmain", kHdr10Format, Cpu(rtv_heap_.Get(), kRtvCount + bi, rtv_inc_), bb_w_, bb_h_, src, fmt,
++         p, -1);
++    Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_PRESENT);
++}
++
+ void D3D12Backend::DrawFrame(Target* t, uint32_t bi) {
++    if (hdr_out_) return DrawHdr10Frame(t, bi);
+     D3D12_RESOURCE_STATES bs = D3D12_RESOURCE_STATE_PRESENT;
+     Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_RENDER_TARGET);
+     D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), kRtvCount + bi, rtv_inc_);
+diff -ru --strip-trailing-cr a/runtime/gpu/pass_hlsl.h b/runtime/gpu/pass_hlsl.h
+--- a/runtime/gpu/pass_hlsl.h	2026-12-09 21:02:48.555043400 -0500
++++ b/runtime/gpu/pass_hlsl.h	2026-12-09 21:02:55.319693600 -0500
+@@ -67,13 +67,21 @@
+     float3 y = pow(saturate(nits / 10000), 0.1593017578125);
+     return pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375);
+ }
+-// p0.x: SDR white nits
++// p0.x: the frame's white in nits; p0.y: its peak, and where that is above its white the brighter half of the
++// picture is stretched up to it, steeply, so only real highlights get near the peak; the colour is kept.
++// p0.z: the panel's white. The panel goes over the frame as it does in SDR, mixed in display values, not in
++// light, or its see-through parts would look far thinner than they were drawn.
+ float4 psmain(float4 pos : SV_Position) : SV_Target {
+     int3 px = int3(pos.xy, 0);
+     float3 f = to_linear(frame.Load(px).rgb);
++    float h = saturate(dot(f, float3(0.2126, 0.7152, 0.0722)) * 2 - 1);
++    float3 scene = f * (p0.x + max(p0.y - p0.x, 0) * h * h * h);
+     float4 u = ui.Load(px);
+-    float3 panel = to_linear(u.a > 0 ? u.rgb / u.a : 0);
+-    return float4(pq(mul(k709To2020, lerp(f, panel, u.a)) * p0.x), 1);
++    if (u.a > 0) {
++        float3 under = pow(scene / p0.z, 1 / 2.2);
++        scene = pow(lerp(under, u.rgb / u.a, u.a), 2.2) * p0.z;
++    }
++    return float4(pq(mul(k709To2020, scene)), 1);
+ }
+ )";
+ 
+diff -ru --strip-trailing-cr a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+--- a/runtime/gpu/vulkan.cpp	2026-12-09 21:03:14.553537000 -0500
++++ b/runtime/gpu/vulkan.cpp	2026-12-09 21:02:55.432028700 -0500
+@@ -2923,6 +2923,7 @@
+     vsync_ = vsync;
+     hdr_want_ = hdr;
+     hdr_out_ = hdr10;
++    SetHdrOutput(hdr10);
+     swap_stale_ = false;
+     LOGR("vulkan: swap chain %ux%u, %u images, present mode %d", bb_w_, bb_h_, n, int(ci.presentMode));
+     return true;
+@@ -3025,7 +3026,8 @@
+     Transition(out_[1], kReadOnly);
+     SetBlitTarget(bb);
+     const VkImageView views[kStages] = {out_[0].view, out_[1].view};
+-    float c[4] = {paper_nits_};
++    float c[4];
++    HdrPassConstants(paper_nits_, c);
+     DrawFullScreen(p, c, sizeof(c), views);
+ }
+ 
+diff -ru --strip-trailing-cr a/runtime/kernel/files.cpp b/runtime/kernel/files.cpp
+--- a/runtime/kernel/files.cpp	2026-12-09 17:04:57.686170500 -0500
++++ b/runtime/kernel/files.cpp	2026-12-09 21:02:55.595105200 -0500
+@@ -73,6 +73,9 @@
+     const Disc::Entry* entry = nullptr;  // on the disc image instead of a host path
+     bool dir = false;
+     uint64_t pos = 0;
++    // opened with FILE_SYNCHRONOUS_IO_ALERT or _NONALERT: only then does the kernel keep the file position up to date
++    // across transfers that name their own offset (a title reading with OVERLAPPED advances the position itself)
++    bool synchronous = true;
+     std::vector<fs::directory_entry> entries;
+     std::vector<const Disc::Entry*> disc_entries;
+     size_t next = 0;
+@@ -297,6 +300,7 @@
+     f->xbox = Normalize(name);
+     f->entry = e;
+     f->dir = e->dir;
++    f->synchronous = options & 0x30;
+     W32(handle_out, NewHandle(f));
+     IoStatus(iosb, kSuccess, 1);
+     LOG_FIRST(400, "open %s", name.c_str());
+@@ -420,6 +424,7 @@
+     f->xbox = Normalize(name);
+     f->fp = fp;
+     f->delete_on_close = options & 0x1000;  // FILE_DELETE_ON_CLOSE
++    f->synchronous = options & 0x30;
+     W32(handle_out, NewHandle(f));
+     IoStatus(iosb, kSuccess, info);
+     LOG_FIRST(400, "open %s", name.c_str());
+@@ -449,6 +454,7 @@
+         if (!f->fp) f->fp = std::fopen(host.c_str(), "rb");
+         if (!f->fp) return kAccessDenied;
+     }
++    f->synchronous = options & 0x30;
+     W32(handle_out, NewHandle(f));
+     IoStatus(iosb, kSuccess, 1);
+     return kSuccess;
+@@ -488,10 +494,15 @@
+         n += uint32_t(done);
+         if (done < chunk) break;
+     }
+-    f->pos = pos + n;
++    if (f->synchronous || !off || int64_t(R64(off)) < 0) f->pos = pos + n;
+     if (write && n < len) return Finish(*f, 0xC000007F, n, event, apc, apc_ctx, iosb);  // disk full
+     if (!write && len && !n) return Finish(*f, kEndOfFile, 0, event, apc, apc_ctx, iosb);
+-    return Finish(*f, kSuccess, n, event, apc, apc_ctx, iosb);
++    Finish(*f, kSuccess, n, event, apc, apc_ctx, iosb);
++    // A read on a handle opened for asynchronous I/O is queued on the console and reported as STATUS_PENDING; the
++    // status block and the event carry the result. A title's reader may only cope with that order (RenderWare's
++    // calls its completion callback at once on success, inside a lock the callback takes again).
++    if (!write && !f->synchronous && iosb && off && int64_t(R64(off)) >= 0) return 0x103;
++    return kSuccess;
+ }
+ 
+ KERNEL_EXPORT(219, NtReadFile, 8) { return Transfer(a, false, 0); }

@@ -1,0 +1,12 @@
+# the game's own files and anything made from them
+port/assets/
+port/generated/
+# builds and what a run leaves
+port/bin/
+port/bind/
+port/out/
+build/
+third_party/
+shots/
+*.log
+__pycache__/
