@@ -264,6 +264,7 @@ XOnlineStartup                                       = 0
 D3D_DeferredTextureState    = 0x215500
 D3D_Device                  = 0x2159A0
 D3D_DirtyFlags              = 0x2154F8
+D3D_FvfShader               = 0x2147C0  # identified by hand: the fixed-function shader object D3DDevice_SetVertexShader (0x207447) selects; the device's current shader pointer starts on it
 D3D_IndexData               = 0
 D3D_pDevice                 = 0x215998
 D3D_RenderState             = 0x215700

@@ -148,6 +148,9 @@ variable: use that if the project sits in a deep folder, because the dependencie
 `config/game.toml` was written by the toolkit's `xbe_symbols` scanner (XDK 5849), then completed by hand. The
 lines marked `identified by hand` are:
 
+- `D3D_FvfShader`, the fixed-function shader object the device's current vertex shader pointer starts on. The
+  5849 signature set does not find it, the pointer stayed null, and the game's own Direct3D code crashed reading
+  it the first time a draw went out with the shader state marked changed (seen about two minutes into a session).
 - ten DirectSound functions the 5849 signature set has no bytes for (`DownloadEffectsImage`, `GetEffectData`,
   `CommitEffectData`, `GetOutputLevels`, `StopEx`, `SetOutputBuffer`, `SetAllParameters`, `SetRolloffCurve`,
   `SetPlayRegion`, `SetFormat`);
