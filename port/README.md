@@ -50,6 +50,13 @@ starts and behaves as before.
 
 The game has no updater of its own, so there is nothing to turn off under the launcher.
 
+Known copies listed in `recomplauncher.json` (`dumps`), which the launcher marks as verified:
+
+| Copy | Size in bytes | CRC32 | Where the values come from |
+| --- | --- | --- | --- |
+| USA, whole disc | 7,825,162,240 | `2f633a83` | [Redump](http://redump.org/disc/55235/) |
+| USA, trimmed XISO | 1,162,805,248 | `a2906290` | Not from Redump: a game partition image made from that disc. All 26 files in it were compared, by SHA-1, with the files extracted from the whole disc dump and are identical. A trimmed image made by another tool can differ byte for byte and then plays without the mark. |
+
 `release.bat v1.0.0` (in `port\`) packs `FroggerAncientShadow-Recompiled-v1.0.0-Windows-x64.zip` from the build:
 the executable, `recomplauncher.json`, the bundled compiler and an empty `assets` folder. It holds no game files
 and no game code; the first start, or the launcher's setup step, builds the code from the player's own copy.
