@@ -20,6 +20,7 @@ What this port adds:
 - high frame rates at normal game speed
 - HDR10 output with paper white and peak brightness sliders
 - options to skip the boot logos and the opening story cutscene
+- a Quit game button in the recomp settings menu
 - keyboard controls alongside a controller
 
 It is a work in progress: only the start of the game has been tested. See [port/README.md](port/README.md) for

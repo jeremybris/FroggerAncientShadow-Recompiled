@@ -77,6 +77,7 @@ While it is open the game gets no input.
 | Skip logos | Goes from the loading screen straight to the title menu, leaving out the Konami and Dolby logos and the "press START" prompt. Next start. |
 | Skip opening cutscene | A new story goes straight to the save prompt and the first conversation, leaving out the opening story cutscene. Off by default. |
 | Renderer | Direct3D 12, Direct3D 11 or Vulkan. Next start. |
+| Quit game | Closes the game, from anywhere the menu opens (F1 works in-game too). Asks for a second press first; the settings are saved. The title menu's own EXIT only goes back to the "press START" screen, as on the console. |
 
 ### High frame rates
 
