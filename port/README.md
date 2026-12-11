@@ -14,7 +14,7 @@ to the hard disk, the opening cutscene, in-game dialogue and hopping around the 
 frames a second, in a window, on Direct3D 12.
 
 Not verified: audio by ear (the title music stream opens and no audio errors are logged), a real controller,
-anything past the first village, fullscreen and borderless modes, how HDR looks on a display (it starts on all
+anything past the first village, fullscreen mode (borderless, the default, starts and fills the screen), how HDR looks on a display (it starts on all
 three renderers), and the Vulkan and Direct3D 11 renderers beyond the title screen.
 
 ## Run
@@ -63,7 +63,7 @@ While it is open the game gets no input.
 
 | Setting | What it does |
 | --- | --- |
-| Display mode | Windowed, Borderless or Fullscreen. Applied on closing the menu. |
+| Display mode | Borderless (the default: a borderless window filling the screen at the desktop's resolution), Fullscreen or Windowed. Applied on closing the menu. |
 | Resolution | The desktop's, or any mode the monitor lists. Applied on closing the menu. |
 | Widescreen | On: a 16:9 picture with a wider view of the world on a 16:9 or wider output. Off: the original 4:3 picture, with bars at the sides. Live. |
 | Render scale | Internal resolution, 50% to 200% of the output height. |
