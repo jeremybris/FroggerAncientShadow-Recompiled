@@ -11,8 +11,8 @@
 #include "common/game_options.h"
 #include "cpu/x86_context.h"
 
-bool g_skip_logos = true;
-bool g_skip_intro = false;
+bool g_skip_logos = kSkipLogosDefault;
+bool g_skip_intro = kSkipIntroDefault;
 std::atomic<uint64_t> g_options_frame{0}, g_options_since{0};
 
 namespace {

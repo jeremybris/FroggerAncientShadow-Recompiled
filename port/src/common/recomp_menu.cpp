@@ -20,15 +20,15 @@
 
 namespace {
 
-enum Row { kDisplay, kResolution, kWidescreen, kScale, kVsync, kFps, kHdr, kPaper, kPeak, kAniso, kAudio, kSkipLogos, kSkipIntro, kRenderer, kDone, kQuit, kRows };
+enum Row { kDisplay, kResolution, kWidescreen, kScale, kVsync, kFps, kHdr, kPaper, kPeak, kAniso, kAudio, kSkipLogos, kSkipIntro, kRenderer, kDone, kQuit, kDefault, kRows };
 const char* const kLabels[kRows] = {
     "Display mode", "Resolution", "Widescreen", "Render scale", "VSync", "FPS cap", "HDR", "HDR paper white", "HDR peak brightness",
-    "Texture filtering", "Audio output", "Skip logos", "Skip opening cutscene", "Renderer", "Done", "Quit game",
+    "Texture filtering", "Audio output", "Skip logos", "Skip opening cutscene", "Renderer", "Done", "Quit game", "Default",
 };
 
 std::mutex g_lock;
 bool g_open = false;
-bool g_quit_armed = false;  // Quit game was pressed once: the next press quits
+int g_armed = -1;  // Quit game or Default was pressed once: the next press on that row does it
 bool g_swallow = false;  // after closing: nothing reaches the game until every button is let go
 int g_row = 0;
 app::Settings g_edit, g_before;
@@ -76,7 +76,7 @@ void Open() {
     g_intro_edit = g_skip_intro;
     ListModes();
     g_row = 0;
-    g_quit_armed = false;
+    g_armed = -1;
     g_open = true;
 }
 
@@ -143,6 +143,28 @@ void Change(int dir) {
     ApplyLive();
 }
 
+// every setting this menu shows, as a new install has it; the window follows on closing, the renderer at the next start
+void Defaults() {
+    const app::Settings d;
+    g_edit.display_mode = d.display_mode;
+    g_edit.width = d.width;
+    g_edit.height = d.height;
+    g_edit.widescreen = d.widescreen;
+    g_edit.render_percent = d.render_percent;
+    g_edit.vsync = d.vsync;
+    g_edit.fps_cap = d.fps_cap;
+    g_edit.hdr = d.hdr;
+    g_edit.hdr_paper_white = d.hdr_paper_white;
+    g_edit.hdr_peak = d.hdr_peak;
+    g_edit.aniso = d.aniso;
+    g_edit.audio_output = d.audio_output;
+    g_edit.renderer = d.renderer;
+    g_skip_edit = kSkipLogosDefault;
+    g_intro_edit = kSkipIntroDefault;
+    g_mode = 0;
+    ApplyLive();
+}
+
 std::string Value(int row) {
     char b[64];
     switch (row) {
@@ -200,6 +222,7 @@ const char* Note(int row) {
         case kSkipIntro: return "A new story starts without its opening cutscene.";
         case kRenderer: return "Takes effect the next time the game starts.";
         case kQuit: return "Closes the game. Anything since your last save is lost.";
+        case kDefault: return "Puts every setting in this menu back to how a new install has it.";
     }
     return "";
 }
@@ -287,7 +310,7 @@ void RecompMenuPad(int port, input::Pad& pad) {
         }
         return;
     }
-    if (pressed & (kUp | kDown | kLeft | kRight)) g_quit_armed = false;
+    if (pressed & (kUp | kDown | kLeft | kRight)) g_armed = -1;
     if (pressed & kUp) g_row = (g_row + kRows - 1) % kRows;
     if (pressed & kDown) g_row = (g_row + 1) % kRows;
     if (pressed & kLeft) Change(-1);
@@ -297,11 +320,19 @@ void RecompMenuPad(int port, input::Pad& pad) {
             Close();
         } else if (g_row == kQuit) {
             // asked twice, so a stray press never ends the game; the settings are kept as Done keeps them
-            if (g_quit_armed) {
+            if (g_armed == kQuit) {
                 Close();
                 PostMessageW(static_cast<HWND>(app::Window()), WM_CLOSE, 0, 0);
             } else {
-                g_quit_armed = true;
+                g_armed = kQuit;
+            }
+        } else if (g_row == kDefault) {
+            // asked twice as well; the menu stays open, showing the values it put back
+            if (g_armed == kDefault) {
+                Defaults();
+                g_armed = -1;
+            } else {
+                g_armed = kDefault;
             }
         } else {
             Change(1);
@@ -332,7 +363,7 @@ void RecompMenuUi(double) {
 
     ImVec2 d = ImGui::GetIO().DisplaySize;
     dl->AddRectFilled(ImVec2(0, 0), d, IM_COL32(0, 0, 0, 150));
-    float w = std::min(pic.z * 0.86f, 400 * u), row = 21.5f * u, pad = 14 * u;
+    float w = std::min(pic.z * 0.86f, 400 * u), row = 20.5f * u, pad = 14 * u;
     float h = pad * 2 + 40 * u + row * kRows + 50 * u;
     ImVec2 p0((d.x - w) / 2, (d.y - h) / 2), p1(p0.x + w, p0.y + h);
     dl->AddRectFilled(p0, p1, IM_COL32(18, 44, 28, 240), 10 * u);
@@ -341,13 +372,13 @@ void RecompMenuUi(double) {
     const char* title = "RECOMP SETTINGS";
     Text(dl, 26 * u, ImVec2(d.x / 2 - Width(26 * u, title) / 2, p0.y + pad * 0.7f), IM_COL32(170, 240, 100, 255), title);
 
-    float y = p0.y + pad + 40 * u, size = 16.5f * u;
+    float y = p0.y + pad + 40 * u, size = 16 * u;
     for (int i = 0; i < kRows; i++, y += row) {
         bool sel = i == g_row;
         if (sel) dl->AddRectFilled(ImVec2(p0.x + pad * 0.5f, y), ImVec2(p1.x - pad * 0.5f, y + row - 2 * u), IM_COL32(70, 150, 60, 230), 5 * u);
         ImU32 col = sel ? IM_COL32(255, 255, 255, 255) : IM_COL32(205, 225, 200, 255);
-        if (i == kDone || i == kQuit) {
-            const char* label = i == kQuit && g_quit_armed ? "Press again to quit" : kLabels[i];
+        if (i == kDone || i == kQuit || i == kDefault) {
+            const char* label = i != g_armed ? kLabels[i] : i == kQuit ? "Press again to quit" : "Press again to reset";
             Text(dl, size, ImVec2(d.x / 2 - Width(size, label) / 2, y + 2 * u), col, label);
             continue;
         }
