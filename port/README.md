@@ -17,6 +17,12 @@ Not verified: audio by ear (the title music stream opens and no audio errors are
 anything past the first village, fullscreen mode (borderless, the default, starts and fills the screen), how HDR looks on a display (it starts on all
 three renderers), and the Vulkan and Direct3D 11 renderers beyond the title screen.
 
+Linux (new): built with clang and run under Ubuntu 26.04 in WSL2 only, on Mesa's software Vulkan (llvmpipe)
+and X11, at 1280x720. There the first-start build of the game's code, the launcher's `--prepare` step with a data
+folder, the title menu, a new story, the opening cutscene, in-game dialogue, the first village, the recomp
+settings menu and its Default and Quit game buttons all work, and sound reaches the output device. Not tried on
+Linux: a real graphics card, Wayland, a controller, HDR, fullscreen on a real screen, a Steam Deck.
+
 ## Run
 
 `bin\Frogger.exe` (it finds `assets\` one folder up). Settings are in `bin\settings.toml`; saves go to `bin\hdd\`.
@@ -57,9 +63,13 @@ Known copies listed in `recomplauncher.json` (`dumps`), which the launcher marks
 | USA, whole disc | 7,825,162,240 | `2f633a83` | [Redump](http://redump.org/disc/55235/) |
 | USA, trimmed XISO | 1,162,805,248 | `a2906290` | Not from Redump: a game partition image made from that disc. All 26 files in it were compared, by SHA-1, with the files extracted from the whole disc dump and are identical. A trimmed image made by another tool can differ byte for byte and then plays without the mark. |
 
+On Linux the same options and the same data layout apply; the built code is `build/Frogger.so`.
+
 `release.bat v1.0.0` (in `port\`) packs `FroggerAncientShadow-Recompiled-v1.0.0-Windows-x64.zip` from the build:
 the executable, `recomplauncher.json`, the bundled compiler and an empty `assets` folder. It holds no game files
 and no game code; the first start, or the launcher's setup step, builds the code from the player's own copy.
+`package-linux.sh v1.0.0 [--llvm <LLVM folder>]` does the same on Linux from `bin-linux`:
+`FroggerAncientShadow-Recompiled-v1.0.0-Linux-x64.tar.xz`, with clang and lld inside when `--llvm` is given.
 
 ## Recomp settings menu
 
@@ -150,6 +160,29 @@ That builds, copies the result to `bin\` and starts the game; the first build re
 `port\generated` and takes a long while. `env.bat <command>` runs any command with the toolchain set up. The
 build folders go under `build\` beside `port\`, or under the folder named by the `FROGGER_BUILD` environment
 variable: use that if the project sits in a deep folder, because the dependencies' paths get too long.
+
+### Linux
+
+Needs clang, lld, CMake 3.25 or newer, Ninja, git, Python 3 and what SDL builds against. On Ubuntu or Debian:
+
+    sudo apt install clang lld cmake ninja-build git python3 pkg-config libx11-dev libxext-dev libxrandr-dev \
+        libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+        libegl1-mesa-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev \
+        libudev-dev
+
+Get the toolkit and apply the patch as in step 1 above, then:
+
+    python3 tools/xiso.py extract <iso> port/assets
+    port/build.sh
+    port/bin-linux/Frogger --game <iso>
+
+`build.sh` configures the `linux-release` preset (build files in `build/linux`, or `$FROGGER_BUILD_DIR`), builds,
+and puts `Frogger`, `libdxcompiler.so` and the `compiler` folder into `port/bin-linux`. The first start builds
+`Frogger.so`, the game's code, with the system's clang. Windows and input are SDL3, sound is SDL3, the renderer is
+Vulkan; the Direct3D renderers and the Windows-only parts of the runtime are left out. The Linux side of the
+runtime comes from the same toolkit's Linux port made for
+[Jade Empire Recompiled](https://github.com/jeremybris/JadeEmpire-Recompiled), merged into this port's copy.
+A release is built on Ubuntu 22.04 so that it runs with glibc 2.35 and newer.
 
 ## What had to be done for this game
 

@@ -1,6 +1,10 @@
 // Hooks for default.xbe (Frogger: Ancient Shadow, USA).
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include "common/keyboard.h"  // GetTickCount64
+#endif
 
 #include <atomic>
 #include <cstdint>

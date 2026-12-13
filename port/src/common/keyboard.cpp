@@ -1,8 +1,12 @@
 // Keyboard as the controller on port 1, merged with a real pad when one is plugged in.
 #include "keyboard.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include "app/app.h"
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -51,6 +55,7 @@ bool ScriptDown(int vk) {
 
 bool g_focused = false;
 
+#ifdef _WIN32
 // only while the game's own window has the focus
 bool Focused() {
     HWND fg = GetForegroundWindow();
@@ -59,7 +64,15 @@ bool Focused() {
     return pid == GetCurrentProcessId();
 }
 
-bool Down(int vk) { return (g_focused && (GetAsyncKeyState(vk) & 0x8000) != 0) || (!g_script.empty() && ScriptDown(vk)); }
+bool Held(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+#else
+// Linux: the runtime's window holds no key without the keyboard focus
+bool Focused() { return true; }
+
+bool Held(int vk) { return app::KeyHeld(vk); }
+#endif
+
+bool Down(int vk) { return (g_focused && Held(vk)) || (!g_script.empty() && ScriptDown(vk)); }
 
 }  // namespace
 

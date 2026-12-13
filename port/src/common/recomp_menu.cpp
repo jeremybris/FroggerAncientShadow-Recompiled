@@ -2,9 +2,13 @@
 // or the keyboard, drawn over the game with Dear ImGui.
 #include "recomp_menu.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -45,6 +49,7 @@ const uint32_t kFpsCaps[] = {30, 60, app::kFpsCapRefresh, 120, 144, 240, 0};  //
 void ListModes() {
     g_modes.assign(1, app::Mode{0, 0});
     app::Mode desk = app::Desktop();
+#ifdef _WIN32
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
     for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &dm); i++) {
@@ -53,6 +58,7 @@ void ListModes() {
         if (std::none_of(g_modes.begin(), g_modes.end(), [&](const app::Mode& o) { return o.width == m.width && o.height == m.height; }))
             g_modes.push_back(m);
     }
+#endif  // Linux: the desktop's size and the common ones below
     for (app::Mode m : {app::Mode{640, 480}, app::Mode{1280, 720}, app::Mode{1280, 960}, app::Mode{1920, 1080}}) {
         if (m.width > desk.width || m.height > desk.height) continue;
         if (std::none_of(g_modes.begin(), g_modes.end(), [&](const app::Mode& o) { return o.width == m.width && o.height == m.height; }))
@@ -138,7 +144,9 @@ void Change(int dir) {
         case kAudio: g_edit.audio_output = (g_edit.audio_output + 4 + dir) % 4; break;
         case kSkipLogos: g_skip_edit = !g_skip_edit; break;
         case kSkipIntro: g_intro_edit = !g_intro_edit; break;
+#ifdef _WIN32
         case kRenderer: g_edit.renderer = app::Renderer((uint32_t(g_edit.renderer) + 3 + dir) % 3); break;
+#endif  // Linux has Vulkan alone, so nothing to choose
     }
     ApplyLive();
 }
@@ -201,7 +209,11 @@ std::string Value(int row) {
         }
         case kSkipLogos: return g_skip_edit ? "On" : "Off";
         case kSkipIntro: return g_intro_edit ? "On" : "Off";
+#ifdef _WIN32
         case kRenderer: return app::RendererName(g_edit.renderer);
+#else
+        case kRenderer: return "Vulkan";
+#endif
     }
     return "";
 }
@@ -214,13 +226,22 @@ const char* Note(int row) {
         case kScale: return "Internal resolution, as a share of the output height.";
         case kFps: return "The game plays at normal speed at any frame rate. Above your monitor's rate, turn VSync off.";
         case kHdr:
+#ifdef _WIN32
             if (!g_edit.hdr) return "HDR10 output. Needs HDR turned on for this display in Windows.";
             return app::HdrOutput() ? "HDR10 output is active." : "Not active: turn on HDR for this display in Windows settings.";
+#else
+            if (!g_edit.hdr) return "HDR10 output. Needs HDR turned on for this display in the desktop's settings.";
+            return app::HdrOutput() ? "HDR10 output is active." : "Not active: turn on HDR for this display in the desktop's settings.";
+#endif
         case kPaper: return "How bright the picture's white is. Raise it in a bright room.";
         case kPeak: return "How bright the brightest highlights get. Set it to your display's peak brightness.";
         case kSkipLogos: return "Goes straight to the title menu the next time the game starts.";
         case kSkipIntro: return "A new story starts without its opening cutscene.";
+#ifdef _WIN32
         case kRenderer: return "Takes effect the next time the game starts.";
+#else
+        case kRenderer: return "Vulkan is the only renderer on Linux.";
+#endif
         case kQuit: return "Closes the game. Anything since your last save is lost.";
         case kDefault: return "Puts every setting in this menu back to how a new install has it.";
     }
@@ -258,19 +279,59 @@ ImVec4 Picture() {
     return ImVec4((d.x - w) / 2, (d.y - h) / 2, w, h);
 }
 
+// the menu is laid out for Windows' Segoe UI Bold; the fonts Linux has in its place run wider
+#ifdef _WIN32
+constexpr float kFontScale = 1.0f;
+#else
+constexpr float kFontScale = 0.9f;
+#endif
+
 void Text(ImDrawList* dl, float size, ImVec2 pos, ImU32 col, const char* text) {
     ImFont* f = g_font ? g_font : ImGui::GetFont();
+    pos.y += size * (1 - kFontScale) * 0.5f;
+    size *= kFontScale;
     dl->AddText(f, size, ImVec2(pos.x + size * 0.07f, pos.y + size * 0.07f), IM_COL32(0, 0, 0, 200), text);
     dl->AddText(f, size, pos, col, text);
 }
 
 float Width(float size, const char* text) {
     ImFont* f = g_font ? g_font : ImGui::GetFont();
-    return f->CalcTextSizeA(size, 1e9f, 0, text).x;
+    return f->CalcTextSizeA(size * kFontScale, 1e9f, 0, text).x;
 }
 
 }  // namespace
 
+#ifndef _WIN32
+// a bold sans-serif font of the system: what fontconfig names, else where the common distributions keep one; empty
+// when there is none, and the menu is drawn in Dear ImGui's own small font
+std::string SystemFont() {
+    std::string found;
+    if (FILE* p = popen("fc-match -f '%{file}' 'sans-serif:bold' 2>/dev/null", "r")) {
+        char line[1024];
+        if (std::fgets(line, sizeof(line), p)) found = line;
+        pclose(p);
+    }
+    while (!found.empty() && (found.back() == '\n' || found.back() == '\r')) found.pop_back();
+    auto usable = [](const std::string& f) {
+        return f.size() > 4 && (f.compare(f.size() - 4, 4, ".ttf") == 0 || f.compare(f.size() - 4, 4, ".otf") == 0) &&
+               access(f.c_str(), R_OK) == 0;
+    };
+    if (usable(found)) return found;
+    for (const char* f : {"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+                          "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+                          "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                          "/usr/share/fonts/liberation/LiberationSans-Bold.ttf", "/usr/share/fonts/TTF/LiberationSans-Bold.ttf",
+                          "/usr/share/fonts/noto/NotoSans-Bold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"})
+        if (usable(f)) return f;
+    return {};
+}
+
+void RecompMenuWindow(void*) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->AddFontDefault();
+    if (std::string font = SystemFont(); !font.empty()) g_font = io.Fonts->AddFontFromFileTTF(font.c_str(), 40.0f);
+}
+#else
 void RecompMenuWindow(void*) {
     ImGuiIO& io = ImGui::GetIO();
     wchar_t win[MAX_PATH];
@@ -281,6 +342,7 @@ void RecompMenuWindow(void*) {
     if (GetFileAttributesW((std::wstring(win) + L"\\Fonts\\segoeuib.ttf").c_str()) != INVALID_FILE_ATTRIBUTES)
         g_font = io.Fonts->AddFontFromFileTTF(path, 40.0f);
 }
+#endif
 
 void RecompMenuPad(int port, input::Pad& pad) {
     std::lock_guard<std::mutex> guard(g_lock);
@@ -322,7 +384,11 @@ void RecompMenuPad(int port, input::Pad& pad) {
             // asked twice, so a stray press never ends the game; the settings are kept as Done keeps them
             if (g_armed == kQuit) {
                 Close();
+#ifdef _WIN32
                 PostMessageW(static_cast<HWND>(app::Window()), WM_CLOSE, 0, 0);
+#else
+                app::RequestClose();
+#endif
             } else {
                 g_armed = kQuit;
             }

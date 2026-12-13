@@ -11,3 +11,5 @@ shots/
 *.log
 __pycache__/
 *.zip
+port/bin-linux/
+*.tar.xz
