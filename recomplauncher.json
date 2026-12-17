@@ -173,6 +173,24 @@
       "defaults": { "audio_output": "0" }
     },
     {
+      "id": "language", "label": "Language", "group": "Game",
+      "help": "The game reads this as the console's language. It has English and Spanish; the other languages are placeholders and play in English. Match this PC picks your PC's language at the next start and keeps it.",
+      "choices": [
+        { "label": "Match this PC", "set": { "language": "'auto'" } },
+        { "label": "English", "set": { "language": "'en'" } },
+        { "label": "Chinese (not in this game)", "set": { "language": "'zh'" } },
+        { "label": "Hindi (not in this game)", "set": { "language": "'hi'" } },
+        { "label": "Spanish", "set": { "language": "'es'" } },
+        { "label": "Arabic (not in this game)", "set": { "language": "'ar'" } },
+        { "label": "French (not in this game)", "set": { "language": "'fr'" } },
+        { "label": "Bengali (not in this game)", "set": { "language": "'bn'" } },
+        { "label": "Portuguese (not in this game)", "set": { "language": "'pt'" } },
+        { "label": "Russian (not in this game)", "set": { "language": "'ru'" } },
+        { "label": "Indonesian (not in this game)", "set": { "language": "'id'" } }
+      ],
+      "defaults": { "language": "'auto'" }
+    },
+    {
       "id": "skip_logos", "label": "Skip intro logos", "group": "Game",
       "help": "Goes straight to the title screen when the game starts.",
       "choices": [

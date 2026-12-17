@@ -21,13 +21,14 @@
 #include "game_options.h"
 #include "imgui.h"
 #include "keyboard.h"
+#include "language.h"
 
 namespace {
 
-enum Row { kDisplay, kResolution, kWidescreen, kScale, kVsync, kFps, kHdr, kPaper, kPeak, kAniso, kAudio, kSkipLogos, kSkipIntro, kRenderer, kDone, kQuit, kDefault, kRows };
+enum Row { kDisplay, kResolution, kWidescreen, kScale, kVsync, kFps, kHdr, kPaper, kPeak, kAniso, kAudio, kLanguage, kSkipLogos, kSkipIntro, kRenderer, kDone, kQuit, kDefault, kRows };
 const char* const kLabels[kRows] = {
     "Display mode", "Resolution", "Widescreen", "Render scale", "VSync", "FPS cap", "HDR", "HDR paper white", "HDR peak brightness",
-    "Texture filtering", "Audio output", "Skip logos", "Skip opening cutscene", "Renderer", "Done", "Quit game", "Default",
+    "Texture filtering", "Audio output", "Language", "Skip logos", "Skip opening cutscene", "Renderer", "Done", "Quit game", "Default",
 };
 
 std::mutex g_lock;
@@ -37,6 +38,9 @@ bool g_swallow = false;  // after closing: nothing reaches the game until every 
 int g_row = 0;
 app::Settings g_edit, g_before;
 bool g_skip_edit = false, g_intro_edit = false;
+int g_lang_edit = 0, g_lang_before = 0;
+bool g_drop = false;  // the Language row's list is open
+int g_drop_row = 0;
 std::vector<app::Mode> g_modes;  // {0, 0} is the desktop's
 int g_mode = 0;
 ImFont* g_font = nullptr;
@@ -80,6 +84,8 @@ void Open() {
     g_edit = g_before = app::Get();
     g_skip_edit = g_skip_logos;
     g_intro_edit = g_skip_intro;
+    g_lang_edit = g_lang_before = std::clamp(g_language, 0, kLanguageCount - 1);
+    g_drop = false;
     ListModes();
     g_row = 0;
     g_armed = -1;
@@ -101,6 +107,8 @@ void ApplyLive() {
     s.audio_output = g_edit.audio_output;
     g_skip_logos = g_skip_edit;
     g_skip_intro = g_intro_edit;
+    g_language = g_lang_edit;  // the game asks the console at its start, so the next one has it
+    LanguageApply();
 }
 
 void Close() {
@@ -142,6 +150,7 @@ void Change(int dir) {
         case kPeak: g_edit.hdr_peak = uint32_t(std::clamp(int(g_edit.hdr_peak) + dir * 50, kPeakMin, kPeakMax)); break;
         case kAniso: Step(g_edit.aniso, kAnisos, dir); break;
         case kAudio: g_edit.audio_output = (g_edit.audio_output + 4 + dir) % 4; break;
+        case kLanguage: g_lang_edit = (g_lang_edit + kLanguageCount + dir) % kLanguageCount; break;
         case kSkipLogos: g_skip_edit = !g_skip_edit; break;
         case kSkipIntro: g_intro_edit = !g_intro_edit; break;
 #ifdef _WIN32
@@ -169,6 +178,7 @@ void Defaults() {
     g_edit.renderer = d.renderer;
     g_skip_edit = kSkipLogosDefault;
     g_intro_edit = kSkipIntroDefault;
+    g_lang_edit = DetectLanguage();  // a new install takes the PC's
     g_mode = 0;
     ApplyLive();
 }
@@ -207,6 +217,7 @@ std::string Value(int row) {
             static const char* const k[] = {"Auto", "Stereo", "Surround", "Mono"};
             return k[g_edit.audio_output & 3];
         }
+        case kLanguage: return kLanguages[g_lang_edit].name;
         case kSkipLogos: return g_skip_edit ? "On" : "Off";
         case kSkipIntro: return g_intro_edit ? "On" : "Off";
 #ifdef _WIN32
@@ -235,6 +246,12 @@ const char* Note(int row) {
 #endif
         case kPaper: return "How bright the picture's white is. Raise it in a bright room.";
         case kPeak: return "How bright the brightest highlights get. Set it to your display's peak brightness.";
+        case kLanguage:
+            if (g_lang_edit == g_language && g_lang_edit == g_lang_before)
+                return kLanguages[g_lang_edit].in_game ? "A opens the list. The game's text and menus use this language."
+                                                       : "A opens the list. This game does not have this language: it plays in English.";
+            return kLanguages[g_lang_edit].in_game ? "Takes effect the next time the game starts."
+                                                   : "This game does not have this language: it plays in English.";
         case kSkipLogos: return "Goes straight to the title menu the next time the game starts.";
         case kSkipIntro: return "A new story starts without its opening cutscene.";
 #ifdef _WIN32
@@ -372,6 +389,20 @@ void RecompMenuPad(int port, input::Pad& pad) {
         }
         return;
     }
+    if (g_drop) {
+        // the language list: up and down move, A takes the one marked, anything else shuts it unchanged
+        if (pressed & kUp) g_drop_row = (g_drop_row + kLanguageCount - 1) % kLanguageCount;
+        if (pressed & kDown) g_drop_row = (g_drop_row + 1) % kLanguageCount;
+        if (pressed & kA) {
+            g_lang_edit = g_drop_row;
+            ApplyLive();
+            g_drop = false;
+        } else if (pressed & (kB | kLeft | kStart | kF1)) {
+            g_drop = false;
+        }
+        Clear(pad);
+        return;
+    }
     if (pressed & (kUp | kDown | kLeft | kRight)) g_armed = -1;
     if (pressed & kUp) g_row = (g_row + kRows - 1) % kRows;
     if (pressed & kDown) g_row = (g_row + 1) % kRows;
@@ -400,6 +431,9 @@ void RecompMenuPad(int port, input::Pad& pad) {
             } else {
                 g_armed = kDefault;
             }
+        } else if (g_row == kLanguage) {
+            g_drop = true;
+            g_drop_row = g_lang_edit;
         } else {
             Change(1);
         }
@@ -429,7 +463,7 @@ void RecompMenuUi(double) {
 
     ImVec2 d = ImGui::GetIO().DisplaySize;
     dl->AddRectFilled(ImVec2(0, 0), d, IM_COL32(0, 0, 0, 150));
-    float w = std::min(pic.z * 0.86f, 400 * u), row = 20.5f * u, pad = 14 * u;
+    float w = std::min(pic.z * 0.86f, 400 * u), row = 19.3f * u, pad = 14 * u;
     float h = pad * 2 + 40 * u + row * kRows + 50 * u;
     ImVec2 p0((d.x - w) / 2, (d.y - h) / 2), p1(p0.x + w, p0.y + h);
     dl->AddRectFilled(p0, p1, IM_COL32(18, 44, 28, 240), 10 * u);
@@ -438,9 +472,10 @@ void RecompMenuUi(double) {
     const char* title = "RECOMP SETTINGS";
     Text(dl, 26 * u, ImVec2(d.x / 2 - Width(26 * u, title) / 2, p0.y + pad * 0.7f), IM_COL32(170, 240, 100, 255), title);
 
-    float y = p0.y + pad + 40 * u, size = 16 * u;
+    float y = p0.y + pad + 40 * u, size = 16 * u, lang_y = 0;
     for (int i = 0; i < kRows; i++, y += row) {
         bool sel = i == g_row;
+        if (i == kLanguage) lang_y = y;
         if (sel) dl->AddRectFilled(ImVec2(p0.x + pad * 0.5f, y), ImVec2(p1.x - pad * 0.5f, y + row - 2 * u), IM_COL32(70, 150, 60, 230), 5 * u);
         ImU32 col = sel ? IM_COL32(255, 255, 255, 255) : IM_COL32(205, 225, 200, 255);
         if (i == kDone || i == kQuit || i == kDefault) {
@@ -452,6 +487,12 @@ void RecompMenuUi(double) {
         std::string v = Value(i);
         if (sel) v = "<  " + v + "  >";
         float vx = p1.x - pad - Width(size, v.c_str());
+        if (i == kLanguage) {
+            // a dropdown: its arrow at the row's end, the value left of it
+            float ax = p1.x - pad - 5 * u, ay = y + row * 0.5f - u;
+            dl->AddTriangleFilled(ImVec2(ax - 5 * u, ay - 3 * u), ImVec2(ax + 5 * u, ay - 3 * u), ImVec2(ax, ay + 4 * u), col);
+            vx -= 16 * u;
+        }
         Text(dl, size, ImVec2(vx, y + 2 * u), col, v.c_str());
         if (i == kPaper || i == kPeak) {
             // a slider left of the number: track, filled part, knob
@@ -467,6 +508,29 @@ void RecompMenuUi(double) {
     const char* note = Note(g_row);
     float ns = 13 * u;
     Text(dl, ns, ImVec2(d.x / 2 - Width(ns, note) / 2, y + 6 * u), IM_COL32(255, 235, 150, 255), note);
-    const char* legend = "Up / Down: select      Left / Right: change      B: save and close";
+    const char* legend = g_drop ? "Up / Down: select      A: choose      B: back"
+                                : "Up / Down: select      Left / Right: change      B: save and close";
     Text(dl, ns, ImVec2(d.x / 2 - Width(ns, legend) / 2, p1.y - pad - ns), IM_COL32(190, 205, 190, 255), legend);
+    if (g_drop) {
+        // the list hangs from the Language row's right end, kept inside the menu's panel
+        float lrow = 18 * u, lw = 200 * u, lh = lrow * kLanguageCount + 8 * u;
+        float lx = p1.x - pad * 0.5f - lw, ly = std::min(lang_y + row, p1.y - pad * 0.5f - lh);
+        dl->AddRectFilled(ImVec2(lx, ly), ImVec2(lx + lw, ly + lh), IM_COL32(10, 28, 18, 252), 6 * u);
+        dl->AddRect(ImVec2(lx, ly), ImVec2(lx + lw, ly + lh), IM_COL32(140, 220, 90, 255), 6 * u, 0, 1.5f * u);
+        float ty = ly + 4 * u, ls = 14.5f * u;
+        for (int i = 0; i < kLanguageCount; i++, ty += lrow) {
+            const Language& l = kLanguages[i];
+            bool sel = i == g_drop_row;
+            if (sel) dl->AddRectFilled(ImVec2(lx + 4 * u, ty), ImVec2(lx + lw - 4 * u, ty + lrow - 1.5f * u), IM_COL32(70, 150, 60, 230), 4 * u);
+            // the ones this game has in full colour, the placeholders dimmed
+            ImU32 col = l.in_game ? (sel ? IM_COL32(255, 255, 255, 255) : IM_COL32(205, 225, 200, 255))
+                                  : (sel ? IM_COL32(200, 210, 200, 255) : IM_COL32(125, 145, 125, 255));
+            Text(dl, ls, ImVec2(lx + 22 * u, ty + 1.5f * u), col, l.name);
+            if (i == g_lang_edit) dl->AddCircleFilled(ImVec2(lx + 12 * u, ty + lrow * 0.5f - u), 3 * u, col, 12);
+            if (!l.in_game) {
+                const char* tag = "not in this game";
+                Text(dl, 11 * u, ImVec2(lx + lw - 10 * u - Width(11 * u, tag), ty + 4 * u), col, tag);
+            }
+        }
+    }
 }

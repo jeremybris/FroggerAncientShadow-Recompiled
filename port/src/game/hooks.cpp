@@ -17,6 +17,7 @@
 
 bool g_skip_logos = kSkipLogosDefault;
 bool g_skip_intro = kSkipIntroDefault;
+uint32_t g_console_language = 1;
 std::atomic<uint64_t> g_options_frame{0}, g_options_since{0};
 
 namespace {
@@ -41,8 +42,11 @@ constexpr float kScreenWidth = 640.0f;
 // [[hook]] at 0x116F58, before the boot task's call RequestScene(2, 1, 0, 0, 0): the menu scene, screen 0, which
 // shows the Konami and Dolby logos and then asks for screen 4, the title (0x16C35A: RequestScene(2, 1, 0, 4, 1)).
 // Asking for the title's menu here leaves the logos out.
+// The logo screen is also where the game settles its language (0x166329: XGetLanguage, then its language byte
+// 0x27E06C is 4 for the console's Spanish and 1, English, for anything else), so that is done here in its place.
 void SkipLogos(X86Context& ctx, uint8_t* base) {
     if (!g_skip_logos) return;
+    base[0x27E06C] = g_console_language == 5 ? 4 : 1;
     const uint32_t screen = 4, first = 1;
     std::memcpy(base + ctx.esp + 0x0C, &screen, 4);
     std::memcpy(base + ctx.esp + 0x10, &first, 4);

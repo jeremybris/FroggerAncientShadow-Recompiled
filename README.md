@@ -26,6 +26,8 @@ What this port adds:
 - high frame rates at normal game speed
 - HDR10 output with paper white and peak brightness sliders
 - options to skip the boot logos and the opening story cutscene
+- a Language dropdown that sets the console language the game reads: English and Spanish are in the game, and it
+  starts in your PC's language the first time
 - Quit game and Default (reset the settings) buttons in the recomp settings menu
 - keyboard controls alongside a controller
 

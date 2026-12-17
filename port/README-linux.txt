@@ -45,8 +45,12 @@ RECOMP SETTINGS
 
 Press X on the game's own Options screen, or F1 at any time: display mode, resolution, widescreen,
 render scale, VSync, FPS cap, HDR with paper white and peak brightness, texture filtering, audio
-output, skip logos, skip the opening cutscene, "Quit game", and "Default", which puts every setting
-of the menu back to what a new install has. The renderer is always Vulkan on Linux.
+output, language, skip logos, skip the opening cutscene, "Quit game", and "Default", which puts
+every setting of the menu back to what a new install has. The renderer is always Vulkan on Linux.
+
+Language is a list of the ten most spoken languages and sets the console language the game reads.
+This game has English and Spanish; the others play in English. The first start takes your system's
+language (LANG and friends); after that it only changes when you change it.
 
 
 WHERE THINGS ARE

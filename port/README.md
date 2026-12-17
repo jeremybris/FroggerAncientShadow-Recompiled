@@ -91,11 +91,26 @@ While it is open the game gets no input.
 | HDR peak brightness | Slider, 400 to 4000 nits: how bright the brightest highlights get. Set it to the display's peak. |
 | Texture filtering | The game's own, or 2x to 16x anisotropic. |
 | Audio output | Auto, Stereo, Surround or Mono. |
+| Language | A dropdown (A opens the list, Left / Right also steps through it) of the ten most spoken languages: English, Chinese, Hindi, Spanish, Arabic, French, Bengali, Portuguese, Russian, Indonesian. It sets the console language the game reads (see Language below). This game has English and Spanish; the others are placeholders, marked "not in this game", and play in English. Next start. |
 | Skip logos | Goes from the loading screen straight to the title menu, leaving out the Konami and Dolby logos and the "press START" prompt. Next start. |
 | Skip opening cutscene | A new story goes straight to the save prompt and the first conversation, leaving out the opening story cutscene. Off by default. |
 | Renderer | Direct3D 12, Direct3D 11 or Vulkan. Next start. |
 | Quit game | Closes the game, from anywhere the menu opens (F1 works in-game too). Asks for a second press first; the settings are saved. The title menu's own EXIT only goes back to the "press START" screen, as on the console. |
 | Default | Puts every setting in this menu back to how a new install has it. Asks for a second press first; the menu stays open showing the new values. The window follows when the menu closes, the renderer at the next start. Settings that are only in the file (custom textures, texture dumping, `join_ip`) are left alone. |
+
+### Language
+
+An Xbox game asks the console which language it is set to and uses that language when it has it. Here the kernel's
+answer (`XC_LANGUAGE`, `runtime/kernel/xboxkrnl.cpp`) comes from the Language setting (`src/common/language.cpp`):
+English 1, French 4, Spanish 5, Chinese 8, Portuguese 9; Hindi, Arabic, Bengali, Russian and Indonesian were never
+console languages, so the console stays English for them. The game (USA) asks once, in its logo screen
+(`0x166329`), and takes Spanish for 5 and English for anything else; with Skip logos on, that screen never runs,
+so the skip hook sets the game's language byte (`0x27E06C`) the same way.
+
+`settings.toml` keeps it as `language = 'es'`. A settings file without the key, or with `'auto'`, takes the PC's
+language at that start (Windows' display language; `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG` on Linux), English
+when it is none of the ten, and writes it into the file, so it is only ever picked once: whatever the player
+chooses afterwards stays. Default in the menu picks the PC's language again, as a new install would.
 
 ### High frame rates
 
