@@ -152,6 +152,12 @@ How it is put together:
   keep their shape. Vertices on the left or right screen edge stay there, so fades, backdrops and frames still
   fill the screen. Only draws aimed at the screen are touched: the same functions also draw into textures (the
   characters' shadow is one), and those are told apart by the render target's size. The runtime got a `widescreen` setting for it (in `runtime-fixes.patch`).
+- The in-game HUD (lives, coins, counters) goes to the corners of the 16:9 picture instead: its sprites are pulled
+  in around the side edge they are nearer, so each keeps its size and its distance from that edge. All 2D sprites
+  are drawn from one list (`0x21820` walks it and calls `0x20C40` for each); two hooks around that call
+  (`SpriteBegin`, `SpriteEnd`) say which sprite a 2D draw belongs to, and the HUD's sprites are the ones with sort
+  priority `0x00011xxx` at `+8` that lie wholly in one half of the screen. While a conversation shows the level in
+  its framed window the HUD stays inside that window, as the game draws it. With Widescreen off nothing changes.
 - With the wider view, a few things the game parks just off a 4:3 screen can be seen at the edges (the Options
   sign's posts on the title screen, for one).
 
@@ -215,12 +221,24 @@ lines marked `identified by hand` are:
 - one function entry (`0x1FFF10`, a CRT string routine RenderWare installs as a callback).
 
 `runtime-fixes.patch` holds the changes made to the toolkit's runtime: the `widescreen` setting, HDR output
-(see above), and two fixes in `runtime/kernel/files.cpp` needed by RenderWare's asynchronous file reader:
+(see above), three things against stutter, and two fixes in `runtime/kernel/files.cpp` needed by RenderWare's asynchronous file reader:
 
 - a file handle opened for asynchronous I/O no longer has its position advanced by reads that give their own
   offset (the game advances it itself, so every other block was being skipped);
 - such reads return `STATUS_PENDING` with the result already in the status block and the event set, as a disc
   read does on the console (returning success made RenderWare re-enter a lock it already held).
+
+Against stutter the runtime:
+
+- keeps compiled shaders on disk, in `cache\shaders` in the data folder (`.dxbc` for Direct3D, `.spv` for Vulkan,
+  named by a hash of the shader's source and options; `gpu/shader_cache.cpp`). A shader used to be compiled the
+  first time each run needed it, a stall of 30 to 400 ms in the middle of play; now that happens once per
+  install, and deleting the folder only makes the next run compile them again;
+- paces frames on Windows with a high-resolution waitable timer in place of `Sleep(1)`, which oversleeps by up to
+  15 ms whenever Windows does not honour the 1 ms timer period;
+- writes a `Slow frame:` line to the log for a frame that took far longer than its neighbours, with what happened
+  inside it: shaders compiled or read from the cache, pipelines and textures created, files opened, and the game
+  thread's own waits (`core/hitch.h`). Attach the log to a report about stutter.
 
 ## Tools (in `..\tools`)
 

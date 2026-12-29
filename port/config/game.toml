@@ -309,6 +309,14 @@ call = "Im2DNarrow"
 at = 0x1D0111
 call = "Im2DRestore"
 
+# Widescreen HUD: which sprite the 2D draws inside the sprite list's walk belong to (0x21873 push esi / call 0x20C40)
+[[hook]]
+at = 0x21873
+call = "SpriteBegin"
+[[hook]]
+at = 0x21879
+call = "SpriteEnd"
+
 # Skip the opening story cutscene: a new story's scene request is changed to the one the cutscene ends with
 [[hook]]
 at = 0x15E58E

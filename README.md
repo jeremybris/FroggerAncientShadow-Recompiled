@@ -22,7 +22,8 @@ What this port adds:
 
 - a recomp settings menu, reached from the game's own Options screen (or F1): display mode, resolution, render
   scale, VSync, FPS cap, texture filtering, audio output, renderer
-- true 16:9 widescreen with a wider view, the HUD and menus kept in proportion
+- true 16:9 widescreen with a wider view, the HUD in the screen's corners and menus kept in proportion
+- compiled shaders kept on disk, so only the very first run compiles them
 - high frame rates at normal game speed
 - HDR10 output with paper white and peak brightness sliders
 - options to skip the boot logos and the opening story cutscene

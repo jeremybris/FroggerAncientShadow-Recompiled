@@ -58,6 +58,8 @@ WHERE THINGS ARE
   hdd/ ................... the console's hard disk: your save games
   settings.toml .......... your settings
   logs/frogger.log ....... the log of the last run
+  cache/shaders/ ......... compiled shaders, kept so a later run does not stutter
+                           compiling them again; safe to delete
   Frogger.so ............. the game's code, translated on your PC at the first start
 
 Keep Frogger, libdxcompiler.so and the compiler and assets folders together.
